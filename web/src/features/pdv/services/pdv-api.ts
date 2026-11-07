@@ -29,7 +29,7 @@ export interface CheckoutItemPayload {
 export interface CheckoutPayload {
   itens: CheckoutItemPayload[];
   metodo_pagamento: PaymentMethod;
-  provedor_pagamento?: "pagbank" | "asaas";
+  provedor_pagamento?: "pagbank" | "asaas" | "picpay" | "pagarme";
   valor_recebido?: string;
   desconto: string;
   cliente_id: string | null;
@@ -221,6 +221,7 @@ export interface PixPagBankCobranca {
   pix_copia_cola: string | null;
   qr_code_url: string | null;
   qr_code_base64?: string | null;
+  pagamento_url?: string | null;
   idempotente: boolean;
 }
 
@@ -270,6 +271,56 @@ export async function verificarPixPagBank(
   return (await response.json()) as PixPagBankStatus;
 }
 
+
+export async function iniciarPixPicPay(
+  pagamentoId: string, pagador: PixPagadorPayload,
+): Promise<PixPagBankCobranca> {
+  const headers = buildHeaders();
+  headers.set("Content-Type", "application/json");
+  const resposta = await fetch(
+    API_BASE_URL + "/v1/pdv/pagamentos/" + encodeURIComponent(pagamentoId) + "/iniciar-pix-picpay",
+    { method: "POST", headers, body: JSON.stringify(pagador),
+      credentials: "include", cache: "no-store" },
+  );
+  if (resposta.status !== 200 && resposta.status !== 201) {
+    throw await readApiError(resposta);
+  }
+  return (await resposta.json()) as PixPagBankCobranca;
+}
+
+export async function verificarPixPicPay(
+  pagamentoId: string,
+): Promise<PixPagBankCobranca> {
+  const resposta = await fetch(
+    API_BASE_URL + "/v1/pdv/pagamentos/" + encodeURIComponent(pagamentoId) + "/verificar-pix-picpay",
+    { method: "POST", headers: buildHeaders(),
+      credentials: "include", cache: "no-store" },
+  );
+  if (resposta.status !== 200) throw await readApiError(resposta);
+  return (await resposta.json()) as PixPagBankCobranca;
+}
+
+export async function iniciarCheckoutPagarMe(
+  pagamentoId: string,
+): Promise<CheckoutCartaoPagBank> {
+  const resposta = await fetch(
+    API_BASE_URL + "/v1/pdv/pagamentos/" + encodeURIComponent(pagamentoId) + "/iniciar-checkout-pagarme",
+    { method: "POST", headers: buildHeaders(), credentials: "include", cache: "no-store" },
+  );
+  if (resposta.status !== 200 && resposta.status !== 201) throw await readApiError(resposta);
+  return (await resposta.json()) as CheckoutCartaoPagBank;
+}
+
+export async function verificarCheckoutPagarMe(
+  pagamentoId: string,
+): Promise<CheckoutCartaoPagBank> {
+  const resposta = await fetch(
+    API_BASE_URL + "/v1/pdv/pagamentos/" + encodeURIComponent(pagamentoId) + "/verificar-checkout-pagarme",
+    { method: "POST", headers: buildHeaders(), credentials: "include", cache: "no-store" },
+  );
+  if (resposta.status !== 200) throw await readApiError(resposta);
+  return (await resposta.json()) as CheckoutCartaoPagBank;
+}
 
 export interface CobrancaAsaas {
   pagamento_id: string;

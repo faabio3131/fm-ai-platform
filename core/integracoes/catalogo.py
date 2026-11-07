@@ -131,9 +131,10 @@ CATALOGO_V1 = CatalogoServicosExternos(
         EspecificacaoServico(
             servico="marketplace.pedidos",
             provedor="99food",
-            # Integração exige credenciamento/contrato privado do parceiro.
+            # Rotas/autenticação são habilitadas só após contrato oficial aprovado.
             parametros_obrigatorios=frozenset(),
             credenciais_obrigatorias=frozenset(),
+            credenciais_opcionais=frozenset({"api_token"}),
         ),
         EspecificacaoServico(
             servico="marketplace.pedidos",
@@ -150,11 +151,11 @@ CATALOGO_V1 = CatalogoServicosExternos(
                 provedor=provedor,
                 parametros_obrigatorios=frozenset({"notification_url"}),
                 credenciais_obrigatorias=frozenset(papeis),
-                runtime_operacional=provedor == "asaas",
+                runtime_operacional=provedor in {"asaas", "picpay", "pagarme"},
             )
             for provedor, papeis in (
                 ("asaas", ("api_key", "webhook_token")),
-                ("picpay", ("client_id", "client_secret")),
+                ("picpay", ("client_id", "client_secret", "webhook_token")),
                 ("pagarme", ("api_key",)),
                 ("efi", ("client_id", "client_secret")),
             )
@@ -165,7 +166,7 @@ CATALOGO_V1 = CatalogoServicosExternos(
                 provedor=provedor,
                 parametros_obrigatorios=frozenset(),
                 credenciais_obrigatorias=frozenset(papeis),
-                runtime_operacional=provedor == "asaas",
+                runtime_operacional=provedor in {"asaas", "pagarme"},
             )
             for provedor, papeis in (
                 ("mercado_pago", ("access_token",)),

@@ -38,6 +38,16 @@ from application.pdv_cartao_terminal import (
     CartaoTerminalInvalido,
     confirmar_cartao_terminal_pdv,
 )
+from application.pdv_pagarme import (
+    ErroCheckoutPagarMe,
+    iniciar_checkout_pagarme_pdv,
+    verificar_checkout_pagarme_pdv,
+)
+from application.pdv_picpay import (
+    PixPicPayInvalido,
+    iniciar_pix_picpay_pdv,
+    verificar_pix_picpay_pdv,
+)
 from application.pdv_pix_pagbank import (
     PixPdvInvalido,
     iniciar_pix_pagbank_pdv,
@@ -70,7 +80,9 @@ from core.pagamentos.erros import (
     OperacaoPagamentoNaoAutorizada,
 )
 from core.pagamentos.modelos import MetodoPagamento
+from core.pagamentos.pagarme import ErroPagarMe
 from core.pagamentos.pagbank import ClientePagBank, ErroPagBank
+from core.pagamentos.picpay import ErroPicPay, PagadorPicPay
 from core.seguranca import AutorizarAcao, ContextoExecucao, Permissao
 from core.seguranca.erros import CredenciaisInvalidas, ErroSeguranca
 from core.seguranca.segredos import SecretStore
@@ -111,7 +123,7 @@ class PDVCheckoutItemIn(BaseModel):
 class PDVCheckoutIn(BaseModel):
     itens: list[PDVCheckoutItemIn] = Field(min_length=1, max_length=200)
     metodo_pagamento: MetodoPagamento
-    provedor_pagamento: Literal["pagbank", "asaas"] | None = None
+    provedor_pagamento: Literal["pagbank", "asaas", "picpay", "pagarme"] | None = None
     desconto: Decimal = Field(default=Decimal("0.00"), ge=0)
     valor_recebido: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
     cliente_id: str | None = Field(default=None, max_length=128)
@@ -565,9 +577,9 @@ def build_pdv_router(
                     (payload.provedor_pagamento or "pagbank")
                     if payload.metodo_pagamento is MetodoPagamento.PIX
                     else (
-                        "asaas"
+                        payload.provedor_pagamento
                         if payload.metodo_pagamento is MetodoPagamento.CARTAO_CREDITO
-                        and payload.provedor_pagamento == "asaas"
+                        and payload.provedor_pagamento in {"asaas", "pagarme"}
                         else None
                     )
                 ),
@@ -586,6 +598,86 @@ def build_pdv_router(
             return JSONResponse(status_code=http_status, content=body)
         except Exception as exc:  # noqa: BLE001 - boundary HTTP fail-closed
             return _erro_http(exc)
+
+    @router.post("/pagamentos/{pagamento_id}/iniciar-checkout-pagarme")
+    def iniciar_checkout_pagarme(pagamento_id: str, request: Request) -> JSONResponse:
+        try:
+            with session_factory() as session:
+                contexto = _contexto_pdv(
+                    request, session, auth_runtime=auth_runtime,
+                )
+            result = iniciar_checkout_pagarme_pdv(
+                contexto=contexto, pagamento_id=pagamento_id,
+                session_factory=session_factory,
+            )
+            return JSONResponse(
+                status_code=200 if result.idempotente else 201,
+                content=asdict(result),
+            )
+        except (ErroPagarMe, ErroCheckoutPagarMe) as exc:
+            return JSONResponse(status_code=503, content={"erro": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            return _erro_pix_http(exc)
+
+    @router.post("/pagamentos/{pagamento_id}/verificar-checkout-pagarme")
+    def verificar_checkout_pagarme(pagamento_id: str, request: Request) -> JSONResponse:
+        try:
+            with session_factory() as session:
+                contexto = _contexto_pdv(
+                    request, session, auth_runtime=auth_runtime,
+                )
+            result = verificar_checkout_pagarme_pdv(
+                contexto=contexto, pagamento_id=pagamento_id,
+                session_factory=session_factory,
+            )
+            return JSONResponse(status_code=200, content=asdict(result))
+        except (ErroPagarMe, ErroCheckoutPagarMe) as exc:
+            return JSONResponse(status_code=503, content={"erro": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            return _erro_pix_http(exc)
+
+    @router.post("/pagamentos/{pagamento_id}/iniciar-pix-picpay")
+    def iniciar_picpay(
+        pagamento_id: str, pagador: PDVPixPagadorIn, request: Request,
+    ) -> JSONResponse:
+        try:
+            with session_factory() as session:
+                contexto = _contexto_pdv(
+                    request, session, auth_runtime=auth_runtime,
+                )
+            result = iniciar_pix_picpay_pdv(
+                contexto=contexto, pagamento_id=pagamento_id,
+                pagador=PagadorPicPay(
+                    nome=pagador.nome, email=pagador.email,
+                    documento=pagador.documento,
+                ), session_factory=session_factory,
+                device_ip=request.client.host if request.client else None,
+            )
+            return JSONResponse(
+                status_code=200 if result.idempotente else 201,
+                content=asdict(result),
+            )
+        except (ErroPicPay, PixPicPayInvalido) as exc:
+            return JSONResponse(status_code=503, content={"erro": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            return _erro_pix_http(exc)
+
+    @router.post("/pagamentos/{pagamento_id}/verificar-pix-picpay")
+    def verificar_picpay(pagamento_id: str, request: Request) -> JSONResponse:
+        try:
+            with session_factory() as session:
+                contexto = _contexto_pdv(
+                    request, session, auth_runtime=auth_runtime,
+                )
+            result = verificar_pix_picpay_pdv(
+                contexto=contexto, pagamento_id=pagamento_id,
+                session_factory=session_factory,
+            )
+            return JSONResponse(status_code=200, content=asdict(result))
+        except (ErroPicPay, PixPicPayInvalido) as exc:
+            return JSONResponse(status_code=503, content={"erro": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            return _erro_pix_http(exc)
 
     @router.post("/pagamentos/{pagamento_id}/iniciar-asaas")
     def iniciar_asaas(
