@@ -26,6 +26,10 @@ import {
   submitCheckout,
   iniciarPixPagBank,
   iniciarCobrancaAsaas,
+  iniciarPixPicPay,
+  iniciarCheckoutPagarMe,
+  verificarCheckoutPagarMe,
+  verificarPixPicPay,
   verificarCobrancaAsaas,
   confirmarCartaoNoTerminal,
   criarCheckoutCartaoPagBank,
@@ -72,7 +76,7 @@ export function CheckoutModal({ open, onOpenChange }: CheckoutModalProps) {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<CheckoutResponse | null>(null);
   const [pixPagador, setPixPagador] = useState({ nome: "", email: "", documento: "" });
-  const [provedorEletronico, setProvedorEletronico] = useState<"pagbank" | "asaas">("pagbank");
+  const [provedorEletronico, setProvedorEletronico] = useState<"pagbank" | "asaas" | "picpay" | "pagarme">("pagbank");
   const [pixCobranca, setPixCobranca] = useState<PixPagBankCobranca | null>(null);
   const [pixVerificado, setPixVerificado] = useState<string | null>(null);
   const [pixBusy, setPixBusy] = useState(false);
@@ -135,7 +139,7 @@ export function CheckoutModal({ open, onOpenChange }: CheckoutModalProps) {
         })),
         metodo_pagamento: cart.metodoPagamento,
         ...(["pix", "cartao_credito"].includes(cart.metodoPagamento)
-          ? { provedor_pagamento: provedorEletronico } : {}),
+          ? { provedor_pagamento: cart.metodoPagamento === "cartao_credito" && provedorEletronico === "picpay" ? "pagbank" : provedorEletronico } : {}),
         ...(cart.metodoPagamento === "dinheiro"
           ? { valor_recebido: (receivedCents / 100).toFixed(2) }
           : {}),
@@ -179,7 +183,18 @@ export function CheckoutModal({ open, onOpenChange }: CheckoutModalProps) {
     setPixBusy(true);
     setError(null);
     try {
-      if (result.pagamento.provedor === "asaas") {
+      if (result.pagamento.provedor === "pagarme") {
+        const checkout = await iniciarCheckoutPagarMe(result.pagamento.id);
+        setPixCobranca({
+          pagamento_id: checkout.pagamento_id, order_id: checkout.checkout_id,
+          status_provedor: checkout.status_provedor, status_pagamento: checkout.status_pagamento,
+          pix_copia_cola: null, qr_code_url: null,
+          pagamento_url: checkout.pagamento_url, idempotente: checkout.idempotente,
+        });
+      } else if (result.pagamento.provedor === "picpay") {
+        const cobranca = await iniciarPixPicPay(result.pagamento.id, pixPagador);
+        setPixCobranca(cobranca);
+      } else if (result.pagamento.provedor === "asaas") {
         const cobranca = await iniciarCobrancaAsaas(result.pagamento.id, pixPagador);
         setPixCobranca({ ...cobranca, qr_code_url: null });
       } else {
@@ -199,7 +214,11 @@ export function CheckoutModal({ open, onOpenChange }: CheckoutModalProps) {
     try {
       const verificado = result.pagamento.provedor === "asaas"
         ? await verificarCobrancaAsaas(result.pagamento.id)
-        : await verificarPixPagBank(result.pagamento.id);
+        : result.pagamento.provedor === "picpay"
+          ? await verificarPixPicPay(result.pagamento.id)
+          : result.pagamento.provedor === "pagarme"
+            ? await verificarCheckoutPagarMe(result.pagamento.id)
+            : await verificarPixPagBank(result.pagamento.id);
       setPixVerificado(verificado.status_pagamento);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Falha ao consultar o pagamento.");
@@ -213,7 +232,10 @@ export function CheckoutModal({ open, onOpenChange }: CheckoutModalProps) {
     setCartaoCheckoutBusy(true);
     setCartaoCheckoutErro(null);
     try {
-      if (result.pagamento.provedor === "asaas") {
+      if (result.pagamento.provedor === "pagarme") {
+        const checkout = await iniciarCheckoutPagarMe(result.pagamento.id);
+        setCartaoCheckout(checkout);
+      } else if (result.pagamento.provedor === "asaas") {
         if (pixPagador.nome.trim().length < 2 || !pixPagador.email.includes("@") ||
           ![11, 14].includes(pixPagador.documento.replace(/\D/g, "").length)) {
           setCartaoCheckoutErro("Informe nome, e-mail e CPF/CNPJ para o Asaas.");
@@ -244,7 +266,9 @@ export function CheckoutModal({ open, onOpenChange }: CheckoutModalProps) {
     setCartaoCheckoutBusy(true);
     setCartaoCheckoutErro(null);
     try {
-      if (result.pagamento.provedor === "asaas") {
+      if (result.pagamento.provedor === "pagarme") {
+        setCartaoCheckout(await verificarCheckoutPagarMe(result.pagamento.id));
+      } else if (result.pagamento.provedor === "asaas") {
         const charge = await verificarCobrancaAsaas(result.pagamento.id);
         setCartaoCheckout({
           pagamento_id: charge.pagamento_id, checkout_id: charge.order_id,
@@ -362,7 +386,7 @@ export function CheckoutModal({ open, onOpenChange }: CheckoutModalProps) {
 
               {result.pagamento?.metodo === "pix" && !pagamentoLiquidado ? (
                 <div className="mt-5 w-full space-y-3 rounded-2xl border border-sky-400/30 bg-sky-950/20 p-4 text-left">
-                  <p className="font-semibold text-white">Cobrança Pix {result.pagamento.provedor === "asaas" ? "Asaas" : "PagBank"}</p>
+                  <p className="font-semibold text-white">Cobrança Pix {result.pagamento.provedor === "asaas" ? "Asaas" : result.pagamento.provedor === "picpay" ? "PicPay" : "PagBank"}</p>
                   <p className="text-sm text-slate-300">
                     Informe os dados exigidos pelo provedor. O pedido permanece pendente
                     até confirmação financeira por consulta autenticada ou webhook assinado.
@@ -399,7 +423,7 @@ export function CheckoutModal({ open, onOpenChange }: CheckoutModalProps) {
                       </label>
                       <Button type="button" disabled={pixBusy} onClick={() => void gerarPix()}>
                         {pixBusy ? <Loader2 className="animate-spin" /> : <QrCode />}
-                        Gerar Pix no {result.pagamento.provedor === "asaas" ? "Asaas" : "PagBank"}
+                        Gerar Pix no {result.pagamento.provedor === "asaas" ? "Asaas" : result.pagamento.provedor === "picpay" ? "PicPay" : "PagBank"}
                       </Button>
                     </div>
                   ) : (
@@ -421,15 +445,22 @@ export function CheckoutModal({ open, onOpenChange }: CheckoutModalProps) {
                           </Button>
                         </>
                       ) : null}
-                      {pixCobranca.qr_code_base64 && /^[A-Za-z0-9+/=]+$/.test(pixCobranca.qr_code_base64) ? (
+                      {pixCobranca.qr_code_base64 && /^(?:data:image\/png;base64,)?[A-Za-z0-9+/=]+$/.test(pixCobranca.qr_code_base64) ? (
                         <Image
                           unoptimized
                           width={208}
                           height={208}
                           alt="QR Code Pix retornado pelo Asaas"
-                          src={"data:image/png;base64," + pixCobranca.qr_code_base64}
+                          src={pixCobranca.qr_code_base64.startsWith("data:image/png;base64,")
+                            ? pixCobranca.qr_code_base64 : "data:image/png;base64," + pixCobranca.qr_code_base64}
                           className="mx-auto h-52 w-52 rounded-lg bg-white p-2"
                         />
+                      ) : null}
+                      {(pixCobranca.pagamento_url?.startsWith("https://payment-link.pagar.me/") || pixCobranca.pagamento_url?.startsWith("https://checkout.pagar.me/")) ? (
+                        <a href={pixCobranca.pagamento_url} target="_blank" rel="noopener noreferrer"
+                           className="block font-semibold text-sky-200 underline">
+                          Abrir checkout Pix hospedado no Pagar.me
+                        </a>
                       ) : null}
                       {pixCobranca.qr_code_url?.startsWith("https://") ? (
                         <a
@@ -451,14 +482,14 @@ export function CheckoutModal({ open, onOpenChange }: CheckoutModalProps) {
                     onClick={() => void verificarPix()}
                   >
                     {pixBusy ? <Loader2 className="animate-spin" /> : <CheckCircle2 />}
-                    Verificar pagamento no PagBank
+                    Verificar pagamento no {result.pagamento.provedor === "asaas" ? "Asaas" : result.pagamento.provedor === "picpay" ? "PicPay" : result.pagamento.provedor === "pagarme" ? "Pagar.me" : "PagBank"}
                   </Button>
                   {error ? <p role="alert" className="text-sm text-red-300">{error}</p> : null}
                 </div>
               ) : null}
 
               {(result.pagamento?.metodo === "cartao_debito" ||
-                result.pagamento?.metodo === "cartao_credito") && result.pagamento?.provedor !== "asaas" && !pagamentoLiquidado && !cartaoCheckout ? (
+                result.pagamento?.metodo === "cartao_credito") && !["asaas", "pagarme"].includes(result.pagamento?.provedor ?? "") && !pagamentoLiquidado && !cartaoCheckout ? (
                 <div className="mt-5 w-full space-y-3 rounded-2xl border border-amber-400/30 bg-amber-500/5 p-4 text-left">
                   <p className="font-semibold text-white">Pagamento em maquininha presencial</p>
                   <p className="text-sm text-slate-300">
@@ -501,7 +532,7 @@ export function CheckoutModal({ open, onOpenChange }: CheckoutModalProps) {
               {(result.pagamento?.metodo === "cartao_debito" ||
                 result.pagamento?.metodo === "cartao_credito") && !pagamentoLiquidado ? (
                 <div className="mt-5 w-full space-y-3 rounded-2xl border border-sky-400/30 bg-sky-950/20 p-4 text-left">
-                  <p className="font-semibold text-white">Pagar cartão na página segura do {result.pagamento.provedor === "asaas" ? "Asaas" : "PagBank"}</p>
+                  <p className="font-semibold text-white">Pagar cartão na página segura do {result.pagamento.provedor === "asaas" ? "Asaas" : result.pagamento.provedor === "pagarme" ? "Pagar.me" : "PagBank"}</p>
                   <p className="text-sm text-slate-300">
                     O cartão é informado diretamente na página hospedada do provedor, não no Kordena.
                     A venda só será quitada após consulta autenticada ao provedor.
@@ -532,7 +563,7 @@ export function CheckoutModal({ open, onOpenChange }: CheckoutModalProps) {
                   {!cartaoCheckout ? (
                     <Button type="button" disabled={cartaoCheckoutBusy || cartaoBusy} onClick={() => void abrirCheckoutCartao()}>
                       {cartaoCheckoutBusy ? <Loader2 className="animate-spin" /> : <CreditCard />}
-                      Gerar pagamento online {result.pagamento.provedor === "asaas" ? "Asaas" : "PagBank"}
+                      Gerar pagamento online {result.pagamento.provedor === "asaas" ? "Asaas" : result.pagamento.provedor === "pagarme" ? "Pagar.me" : "PagBank"}
                     </Button>
                   ) : (
                     <>
@@ -551,7 +582,7 @@ export function CheckoutModal({ open, onOpenChange }: CheckoutModalProps) {
                       ) : null}
                       <Button type="button" variant="outline" disabled={cartaoCheckoutBusy} onClick={() => void consultarCheckoutCartao()}>
                         {cartaoCheckoutBusy ? <Loader2 className="animate-spin" /> : <CheckCircle2 />}
-                        Verificar pagamento no {result.pagamento.provedor === "asaas" ? "Asaas" : "PagBank"}
+                        Verificar pagamento no {result.pagamento.provedor === "asaas" ? "Asaas" : result.pagamento.provedor === "picpay" ? "PicPay" : result.pagamento.provedor === "pagarme" ? "Pagar.me" : "PagBank"}
                       </Button>
                       <p role="status" className="text-xs text-amber-200">
                         Último retorno financeiro: {cartaoCheckout.status_pagamento}
@@ -616,12 +647,14 @@ export function CheckoutModal({ open, onOpenChange }: CheckoutModalProps) {
                     Provedor de pagamento
                     <select
                       aria-label="Provedor de pagamento"
-                      value={provedorEletronico}
-                      onChange={(event) => setProvedorEletronico(event.target.value as "pagbank" | "asaas")}
+                      value={cart.metodoPagamento === "cartao_credito" && provedorEletronico === "picpay" ? "pagbank" : provedorEletronico}
+                      onChange={(event) => setProvedorEletronico(event.target.value as "pagbank" | "asaas" | "picpay" | "pagarme")}
                       className="mt-2 w-full rounded-xl border bg-background p-3 text-sm"
                     >
                       <option value="pagbank">PagBank</option>
                       <option value="asaas">Asaas</option>
+                      <option value="pagarme">Pagar.me</option>
+                      {cart.metodoPagamento === "pix" ? <option value="picpay">PicPay</option> : null}
                     </select>
                   </label>
                 ) : null}

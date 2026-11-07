@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -24,6 +25,7 @@ from core.marketplaces.adapters import (
     RegistroAdaptersMarketplace,
 )
 from core.marketplaces.erros import ErroMarketplace
+from core.marketplaces.flags import food99_adapter_v1_enabled
 from core.marketplaces.ifood_http import CredencialIfood
 from core.marketplaces.keeta_auth import CredencialKeeta
 from core.marketplaces.modelos import (
@@ -32,6 +34,7 @@ from core.marketplaces.modelos import (
     ResultadoSincronizacao,
     StatusIntegracao,
 )
+from core.marketplaces.partner_transport import TransporteParceiroNormalizado
 from core.marketplaces.repositorios import (
     RepositorioIntegracoesMarketplaceEmMemoria,
 )
@@ -42,8 +45,6 @@ from core.marketplaces.runtime import (
     compor_keeta_opendelivery_real,
 )
 from core.marketplaces.servicos import ServicoMarketplaces
-from core.marketplaces.flags import food99_adapter_v1_enabled
-from core.marketplaces.partner_transport import TransporteParceiroNormalizado
 from core.seguranca.contexto import ContextoExecucao
 from core.seguranca.erros import SegredoAusente
 from infra.eventos.adaptador_sqlalchemy import (
@@ -53,6 +54,10 @@ from infra.eventos.adaptador_sqlalchemy import (
 from infra.eventos.modelos_orm import InboxEventoORM
 from infra.integracoes.repositorio_sqlalchemy import (
     RepositorioConfiguracoesExternasSQLAlchemy,
+)
+from infra.marketplaces.food99_runtime import (
+    construir_transporte_food99,
+    partner_manifesto_verificado,
 )
 from infra.marketplaces.modelos_orm import PedidoExternoMarketplaceORM
 from infra.marketplaces.repositorio_sqlalchemy import (
@@ -336,7 +341,16 @@ class AplicacaoMarketplacesWebV1:
     ) -> None:
         self._session_factory = session_factory
         self._master_key = master_key
-        self._food99_transport_factory = food99_transport_factory
+        self._food99_default_factory = (
+            food99_transport_factory is None
+            and bool(os.getenv("FM_AI_99FOOD_APPROVED_CONTRACT_REF"))
+            and bool(os.getenv("FM_AI_99FOOD_ALLOWED_HOSTS"))
+        )
+        self._food99_transport_factory = (
+            food99_transport_factory
+            if food99_transport_factory is not None
+            else construir_transporte_food99 if self._food99_default_factory else None
+        )
 
     @staticmethod
     def _configs(
@@ -387,6 +401,10 @@ class AplicacaoMarketplacesWebV1:
                                 or (
                                     self._food99_transport_factory is not None
                                     and food99_adapter_v1_enabled()
+                                    and (
+                                        not self._food99_default_factory
+                                        or partner_manifesto_verificado(config)
+                                    )
                                 )
                             )
                         ),
