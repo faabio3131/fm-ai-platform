@@ -151,6 +151,9 @@ from migrations.password_recovery_v1 import upgrade_password_recovery_v1
 from migrations.pdv_reconciliation_strategy_width_v1 import (
     upgrade_pdv_reconciliation_strategy_width_v1,
 )
+from migrations.platform_gemini_reconciliation_v1 import (
+    upgrade_platform_gemini_reconciliation_v1,
+)
 from migrations.product_active_flag_v1 import upgrade_product_active_flag_v1
 from migrations.product_unit_scope_compat_v1 import upgrade_product_unit_scope_compat_v1
 from migrations.unit_legacy_store_mapping_v1 import upgrade_unit_legacy_store_mapping_v1
@@ -443,6 +446,10 @@ DEFAULT_MIGRATIONS: tuple[Migration, ...] = (
         "0070_ai_franchise_budget_v1",
         upgrade_ai_franchise_budget_v1,
         revert_ai_franchise_budget_v1,
+    ),
+    Migration(
+        "0071_platform_gemini_reconciliation_v1",
+        upgrade_platform_gemini_reconciliation_v1,
     ),
 )
 
