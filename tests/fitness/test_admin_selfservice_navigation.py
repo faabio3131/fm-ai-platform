@@ -39,3 +39,9 @@ def test_importacao_cardapio_por_arquivo_e_texto_ja_construida() -> None:
     assert "importarCardapioGeminiPorArquivo" in source
     assert "importarCardapioGeminiPorTexto" in source
     assert 'accept="image/png,image/jpeg,application/pdf"' in source
+
+
+if __name__ == "__main__":
+    test_modulos_protegidos_de_cadastro_visiveis_no_proprietario()
+    test_primeiros_passos_utiliza_modulos_autorizados_sem_bypass()
+    test_importacao_cardapio_por_arquivo_e_texto_ja_construida()
