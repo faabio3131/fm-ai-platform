@@ -22,8 +22,9 @@ def test_release_piloto_preserva_tres_capacidades_sem_duplicar_chave() -> None:
         "bearer_token", "workload_credential_id"
     }
 
-    assert not CATALOGO_V1.obter("pagamentos.pix", "asaas").runtime_operacional
-    assert not CATALOGO_V1.obter("pagamentos.pix", "picpay").runtime_operacional
+    # Gate de construção interna: runtimes concluídos, sem confundir com homologação externa.
+    assert CATALOGO_V1.obter("pagamentos.pix", "asaas").runtime_operacional
+    assert CATALOGO_V1.obter("pagamentos.pix", "picpay").runtime_operacional
     assert not CATALOGO_V1.obter("pagamentos.cartao", "cielo").runtime_operacional
     banco = CATALOGO_V1.obter("financeiro.conta_bancaria", "inter")
     assert not banco.runtime_operacional
