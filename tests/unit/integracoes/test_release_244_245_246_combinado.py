@@ -22,7 +22,8 @@ def test_release_piloto_preserva_tres_capacidades_sem_duplicar_chave() -> None:
         "bearer_token", "workload_credential_id"
     }
 
-    assert not CATALOGO_V1.obter("pagamentos.pix", "asaas").runtime_operacional
+    # O adapter Asaas foi concluído internamente; homologação externa é gate separado.
+    assert CATALOGO_V1.obter("pagamentos.pix", "asaas").runtime_operacional
     assert not CATALOGO_V1.obter("pagamentos.pix", "picpay").runtime_operacional
     assert not CATALOGO_V1.obter("pagamentos.cartao", "cielo").runtime_operacional
     banco = CATALOGO_V1.obter("financeiro.conta_bancaria", "inter")
