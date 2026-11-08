@@ -131,10 +131,16 @@ CATALOGO_V1 = CatalogoServicosExternos(
         EspecificacaoServico(
             servico="marketplace.pedidos",
             provedor="99food",
-            # Rotas/autenticação são habilitadas só após contrato oficial aprovado.
-            parametros_obrigatorios=frozenset(),
-            credenciais_obrigatorias=frozenset(),
-            credenciais_opcionais=frozenset({"api_token"}),
+            # O admin só pode homologar com o manifesto oficial completo.
+            # Valores concretos (host, rotas, auth scheme e schema de cancelamento)
+            # vêm exclusivamente do portal de parceiro 99Food, nunca de defaults.
+            parametros_obrigatorios=frozenset({
+                "base_url", "contrato", "versao", "auth_scheme",
+                "rota_polling", "rota_acknowledgment", "rota_pedido",
+                "rota_confirmar", "rota_pronto", "rota_cancelar",
+                "cancel_motivo_field",
+            }),
+            credenciais_obrigatorias=frozenset({"api_token"}),
         ),
         EspecificacaoServico(
             servico="marketplace.pedidos",
@@ -143,8 +149,9 @@ CATALOGO_V1 = CatalogoServicosExternos(
             credenciais_obrigatorias=frozenset({"client_id", "client_secret"}),
         ),
         # Provedores financeiros configuráveis pelo estabelecimento.
-        # Na V1 estas novas opções são CADASTRO SEGURO, não captura nem
-        # liquidação implementadas; operações dependem de adapters certificados.
+        # Cadastro seguro é independente da disponibilidade transacional: somente
+        # adapters com runtime operacional e credenciais completas podem executar;
+        # produção exige homologação e evidência por tenant/unidade.
         *(
             EspecificacaoServico(
                 servico="pagamentos.pix",
@@ -156,7 +163,7 @@ CATALOGO_V1 = CatalogoServicosExternos(
             for provedor, papeis in (
                 ("asaas", ("api_key", "webhook_token")),
                 ("picpay", ("client_id", "client_secret", "webhook_token")),
-                ("pagarme", ("api_key",)),
+                ("pagarme", ("api_key", "webhook_token")),
                 ("efi", ("client_id", "client_secret")),
             )
         ),
@@ -164,7 +171,10 @@ CATALOGO_V1 = CatalogoServicosExternos(
             EspecificacaoServico(
                 servico="pagamentos.cartao",
                 provedor=provedor,
-                parametros_obrigatorios=frozenset(),
+                parametros_obrigatorios=(
+                    frozenset({"notification_url"}) if provedor == "pagarme"
+                    else frozenset()
+                ),
                 credenciais_obrigatorias=frozenset(papeis),
                 runtime_operacional=provedor in {"asaas", "pagarme"},
             )
@@ -172,7 +182,7 @@ CATALOGO_V1 = CatalogoServicosExternos(
                 ("mercado_pago", ("access_token",)),
                 ("asaas", ("api_key", "webhook_token")),
                 ("picpay", ("client_id", "client_secret")),
-                ("pagarme", ("api_key",)),
+                ("pagarme", ("api_key", "webhook_token")),
                 ("stone", ("api_key",)),
                 ("cielo", ("merchant_id", "merchant_key")),
                 ("rede", ("pv", "integration_key")),

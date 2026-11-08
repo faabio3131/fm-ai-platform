@@ -40,6 +40,7 @@ from application.pdv_cartao_terminal import (
 )
 from application.pdv_pagarme import (
     ErroCheckoutPagarMe,
+    estornar_checkout_pagarme_pdv,
     iniciar_checkout_pagarme_pdv,
     verificar_checkout_pagarme_pdv,
 )
@@ -112,6 +113,11 @@ class PDVPixPagadorIn(BaseModel):
     nome: str = Field(min_length=2, max_length=100)
     email: str = Field(min_length=5, max_length=200)
     documento: str = Field(min_length=11, max_length=18)
+
+
+class PDVPagarMeEstornoIn(BaseModel):
+    valor: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    motivo: str = Field(min_length=3, max_length=240)
 
 
 class PDVCheckoutItemIn(BaseModel):
@@ -628,6 +634,33 @@ def build_pdv_router(
                 )
             result = verificar_checkout_pagarme_pdv(
                 contexto=contexto, pagamento_id=pagamento_id,
+                session_factory=session_factory,
+            )
+            return JSONResponse(status_code=200, content=asdict(result))
+        except (ErroPagarMe, ErroCheckoutPagarMe) as exc:
+            return JSONResponse(status_code=503, content={"erro": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            return _erro_pix_http(exc)
+
+    @router.post("/pagamentos/{pagamento_id}/estornar-pagarme")
+    def estornar_checkout_pagarme(
+        pagamento_id: str, payload: PDVPagarMeEstornoIn, request: Request,
+    ) -> JSONResponse:
+        try:
+            idempotency_key = request.headers.get("Idempotency-Key", "").strip()
+            if len(idempotency_key) < 8 or len(idempotency_key) > 128:
+                return JSONResponse(
+                    status_code=400,
+                    content={"erro": "pagarme_estorno_idempotency_key_obrigatoria"},
+                )
+            with session_factory() as session:
+                contexto = _contexto_pdv(
+                    request, session, auth_runtime=auth_runtime,
+                )
+            result = estornar_checkout_pagarme_pdv(
+                contexto=contexto, pagamento_id=pagamento_id,
+                valor=Dinheiro(payload.valor, "BRL"),
+                motivo=payload.motivo, idempotency_key=idempotency_key,
                 session_factory=session_factory,
             )
             return JSONResponse(status_code=200, content=asdict(result))

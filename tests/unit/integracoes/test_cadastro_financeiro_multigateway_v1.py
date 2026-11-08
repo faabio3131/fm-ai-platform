@@ -33,7 +33,7 @@ from infra.seguranca.modelos_orm import SecurityBase
     ("servico", "provedor", "roles"),
     [
         ("pagamentos.pix", "picpay", {"client_id", "client_secret", "webhook_token"}),
-        ("pagamentos.pix", "pagarme", {"api_key"}),
+        ("pagamentos.pix", "pagarme", {"api_key", "webhook_token"}),
         ("pagamentos.pix", "efi", {"client_id", "client_secret"}),
         ("pagamentos.cartao", "mercado_pago", {"access_token"}),
         ("pagamentos.cartao", "picpay", {"client_id", "client_secret"}),
@@ -59,7 +59,10 @@ def test_novos_provedores_apenas_cadastraveis(servico, provedor, roles):
 
 
 def test_pagarme_checkout_cartao_usa_runtime_real():
-    assert CATALOGO_V1.obter("pagamentos.cartao", "pagarme").runtime_operacional
+    spec = CATALOGO_V1.obter("pagamentos.cartao", "pagarme")
+    assert spec.runtime_operacional
+    assert spec.credenciais_obrigatorias == {"api_key", "webhook_token"}
+    assert "notification_url" in spec.parametros_obrigatorios
 
 
 def test_asaas_operacional_exige_segredo_de_webhook_e_nunca_homologa_sozinho():

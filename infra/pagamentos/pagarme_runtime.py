@@ -33,33 +33,38 @@ class PagarMeAdapterFactory:
             not config.homologada or not config.evidencia_homologacao_ref
         ):
             raise ErroPagarMe("pagarme_nao_homologado")
-        purpose = config.credenciais.get("api_key")
-        if not purpose:
-            raise ErroPagarMe("pagarme_credencial_ausente")
-        record = session.scalar(
-            select(CredencialReferenciaORM).where(
-                CredencialReferenciaORM.tenant_id == tenant_id,
-                CredencialReferenciaORM.unidade_id == unidade_id,
-                CredencialReferenciaORM.provedor == "pagarme",
-                CredencialReferenciaORM.finalidade == purpose,
-                CredencialReferenciaORM.ativa.is_(True),
-            ).order_by(CredencialReferenciaORM.versao.desc()).limit(1)
-        )
-        if record is None or not record.referencia.startswith("vault:"):
-            raise ErroPagarMe("pagarme_credencial_ausente")
-        owner = session.scalar(
-            select(SegredoIntegracaoORM).where(
-                SegredoIntegracaoORM.referencia == record.referencia,
-                SegredoIntegracaoORM.tenant_id == tenant_id,
-                SegredoIntegracaoORM.unidade_id == unidade_id,
-                SegredoIntegracaoORM.provedor == "pagarme",
-                SegredoIntegracaoORM.finalidade == purpose,
+        vault = EncryptedSQLAlchemySecretStore(session)
+
+        def resolve(role: str) -> str:
+            purpose = config.credenciais.get(role)
+            if not purpose:
+                raise ErroPagarMe(f"pagarme_credencial_{role}_ausente")
+            record = session.scalar(
+                select(CredencialReferenciaORM).where(
+                    CredencialReferenciaORM.tenant_id == tenant_id,
+                    CredencialReferenciaORM.unidade_id == unidade_id,
+                    CredencialReferenciaORM.provedor == "pagarme",
+                    CredencialReferenciaORM.finalidade == purpose,
+                    CredencialReferenciaORM.ativa.is_(True),
+                ).order_by(CredencialReferenciaORM.versao.desc()).limit(1)
             )
-        )
-        if owner is None:
-            raise ErroPagarMe("pagarme_credencial_escopo_divergente")
-        api_key = EncryptedSQLAlchemySecretStore(session).resolve(record.referencia).reveal()
+            if record is None or not record.referencia.startswith("vault:"):
+                raise ErroPagarMe(f"pagarme_credencial_{role}_ausente")
+            owner = session.scalar(
+                select(SegredoIntegracaoORM).where(
+                    SegredoIntegracaoORM.referencia == record.referencia,
+                    SegredoIntegracaoORM.tenant_id == tenant_id,
+                    SegredoIntegracaoORM.unidade_id == unidade_id,
+                    SegredoIntegracaoORM.provedor == "pagarme",
+                    SegredoIntegracaoORM.finalidade == purpose,
+                )
+            )
+            if owner is None:
+                raise ErroPagarMe("pagarme_credencial_escopo_divergente")
+            return vault.resolve(record.referencia).reveal()
+
         return self.builder(ConfiguracaoPagarMe(
-            api_key=api_key,
+            api_key=resolve("api_key"),
+            webhook_token=resolve("webhook_token"),
             ambiente="producao" if config.ambiente.value == "producao" else "sandbox",
         ))
