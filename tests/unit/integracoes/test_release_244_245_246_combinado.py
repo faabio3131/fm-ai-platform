@@ -22,7 +22,7 @@ def test_release_piloto_preserva_tres_capacidades_sem_duplicar_chave() -> None:
         "bearer_token", "workload_credential_id"
     }
 
-    # Gate de construção interna: runtimes concluídos, sem confundir com homologação externa.
+    # Gate de construção: Asaas/PicPay operacionais; homologação externa é independente.
     assert CATALOGO_V1.obter("pagamentos.pix", "asaas").runtime_operacional
     assert CATALOGO_V1.obter("pagamentos.pix", "picpay").runtime_operacional
     assert not CATALOGO_V1.obter("pagamentos.cartao", "cielo").runtime_operacional
