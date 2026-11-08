@@ -14,6 +14,18 @@ export function BackofficeHome() {
     (module) => module.group === "proprietario" && module.href !== "/admin",
   );
 
+  const configurationOrder = [
+    "empresa",
+    "admin-catalogo",
+    "admin-estoque",
+    "configuracao",
+    "integracoes",
+    "fiscal",
+  ] as const;
+  const setupModules = configurationOrder
+    .map((id) => modules.find((module) => module.id === id))
+    .filter((module) => module !== undefined);
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void fetch(`${API_BASE_URL}/v1/admin/acesso`, {
@@ -56,6 +68,29 @@ export function BackofficeHome() {
             </div>
           </div>
         </header>
+
+        {setupModules.length > 0 ? (
+          <section aria-labelledby="configurar-estabelecimento" className="rounded-[1.5rem] border border-sky-400/20 bg-slate-900/65 p-4 sm:p-5">
+            <div className="mb-3">
+              <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-sky-300">Primeiros passos</p>
+              <h2 id="configurar-estabelecimento" className="mt-1 text-lg font-bold text-slate-50">Prepare seu estabelecimento</h2>
+              <p className="mt-1 text-xs leading-5 text-slate-400">
+                Configure cada área diretamente no Kordena. Credenciais e homologações de serviços externos só são necessárias para ativar o respectivo provedor.
+              </p>
+            </div>
+            <ol className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+              {setupModules.map((module, index) => (
+                <li key={module.id}>
+                  <Link href={module.href} className="group flex min-h-14 items-center gap-3 rounded-xl border border-white/10 bg-slate-950/45 px-3 py-2.5 transition hover:border-sky-400/35 hover:bg-slate-800/70">
+                    <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-sky-400/10 text-xs font-bold text-sky-200">{index + 1}</span>
+                    <span className="flex-1 text-sm font-semibold text-slate-200 group-hover:text-sky-200">{module.label}</span>
+                    <ArrowRight className="size-4 shrink-0 text-slate-500 group-hover:text-sky-300" />
+                  </Link>
+                </li>
+              ))}
+            </ol>
+          </section>
+        ) : null}
 
         <nav aria-label="Áreas do Centro Administrativo" className="grid gap-2.5 md:grid-cols-2 xl:grid-cols-3">
           {modules.map((module) => (
