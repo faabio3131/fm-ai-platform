@@ -284,17 +284,25 @@ def _capabilities(
             CapabilityIA.ATENDIMENTO_INTERPRETACAO,
         )
 
-    if raw is None and provider == "gemini":
-        # Compatibilidade/fallback: Gemini continua cobrindo texto e áudio enquanto
-        # a transcrição dedicada não for migrada para um modelo OpenAI de áudio.
-        return (
-            CapabilityIA.TOOL_PLANNING,
-            CapabilityIA.ATENDIMENTO_INTERPRETACAO,
-            CapabilityIA.ATENDIMENTO_TRANSCRICAO,
-            CapabilityIA.ESTOQUE_LEITURA_DOCUMENTAL,
-            CapabilityIA.CARDAPIO_IMPORTACAO,
-            CapabilityIA.ATENDIMENTO_DIAGNOSTICO_GEMINI,
-        )
+    if provider == "gemini":
+        # Gemini preserva transcrição de áudio mesmo em configurações legadas
+        # com capability explícita. Não remover as capacidades já certificadas.
+        if raw is None:
+            return (
+                CapabilityIA.TOOL_PLANNING,
+                CapabilityIA.ATENDIMENTO_INTERPRETACAO,
+                CapabilityIA.ATENDIMENTO_TRANSCRICAO,
+                CapabilityIA.ESTOQUE_LEITURA_DOCUMENTAL,
+                CapabilityIA.CARDAPIO_IMPORTACAO,
+                CapabilityIA.ATENDIMENTO_DIAGNOSTICO_GEMINI,
+            )
+        try:
+            explicit = CapabilityIA(str(raw))
+        except ValueError as exc:
+            raise ErroConfiguracaoServico("ai_route_capability_invalida") from exc
+        if explicit is CapabilityIA.ATENDIMENTO_TRANSCRICAO:
+            return (explicit,)
+        return (explicit, CapabilityIA.ATENDIMENTO_TRANSCRICAO)
 
     try:
         return (CapabilityIA(str(raw)),)
