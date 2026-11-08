@@ -80,8 +80,16 @@ def test_catalogo_expoe_ifood_keeta_e_99food_configuravel_sem_inventar_api() -> 
     assert ("marketplace.pedidos", "ifood") in specs
     assert ("marketplace.pedidos", "keeta") in specs
     assert ("marketplace.pedidos", "99food") in specs
-    assert specs[("marketplace.pedidos", "99food")].parametros_obrigatorios == frozenset()
-    assert specs[("marketplace.pedidos", "99food")].credenciais_obrigatorias == frozenset()
+    # 99Food nao inventa endpoints: exige manifesto oficial e token de parceiro.
+    assert {
+        "base_url", "contrato", "versao", "auth_scheme",
+        "rota_polling", "rota_acknowledgment", "rota_pedido",
+        "rota_confirmar", "rota_pronto", "rota_cancelar",
+        "cancel_motivo_field",
+    }.issubset(specs[("marketplace.pedidos", "99food")].parametros_obrigatorios)
+    assert specs[("marketplace.pedidos", "99food")].credenciais_obrigatorias == {
+        "api_token",
+    }
     assert specs[("marketplace.pedidos", "ifood")].credenciais_obrigatorias == {
         "client_id",
         "client_secret",

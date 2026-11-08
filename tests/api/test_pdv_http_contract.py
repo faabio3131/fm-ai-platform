@@ -25,7 +25,7 @@ TENANT = "tenant-pdv-http"
 UNIDADE = "unidade-pdv-http"
 
 
-def _infra():
+def _infra(*, pagarme_factory=None):
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -79,6 +79,7 @@ def _infra():
         settings=settings,
         engine=engine,
         session_factory=factory,
+        pagarme_factory=pagarme_factory,
     )
     return engine, factory, TestClient(app)
 

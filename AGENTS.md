@@ -41,6 +41,16 @@ Quando a tarefa corresponder ao escopo, use as Skills em `.agents/skills/`:
 - **Visual Premium é a última fase funcional da V1.** Nenhuma dívida funcional, de cutover, migration, segurança ou integração pode ser empurrada para o redesign.
 - **Deploy é etapa pós-funcional separada:** somente após Visual Premium aprovado e configuração/verificação do servidor real.
 
+## Separação de construção, homologação e release — decisão de 07/11/2026
+
+- `EM_CONSTRUCAO`: completar todo código real (UI, backend, persistência, adapters, RBAC, isolamento, idempotência, migrações, testes e CI), sem substituir produção por fakes.
+- `CONSTRUCAO_100_CONCLUIDA`: exigir 100% dos **gates internos** verdes, testes com dados e infraestrutura descartáveis, contratos verificáveis, inventário de pendências reconciliado e SHA publicado. Credenciais reais e homologações de terceiros **não bloqueiam** este gate.
+- `PRONTO_PARA_TESTES_EXTERNOS`: construção concluída e configuração externa documentada por estabelecimento/provedor.
+- `HOMOLOGADO_APROVADO`: somente provas oficiais reais; não inferir a partir de testes simulados.
+- `PRODUCAO_LIBERADA`: aprovação operacional específica; `production` dispara deploy automático na Contabo e **não pode receber merge de construção por inferência**.
+- Concluir internamente o que for implementável sem esperar contas externas. Não declarar adaptador concluído quando só existir cadastro, stub ou contrato hipotético. Quando a especificação de parceiro for privada, preservar o transporte governado e bloquear apenas a homologação específica, registrando exatamente o contrato ainda desconhecido.
+- Preservar os resultados existentes; não reabrir blocos saudáveis nem encerrar PRs históricas sem classificação de deltas úteis. Referência: `docs/governance/POLITICA_GATES_CONSTRUCAO_HOMOLOGACAO_POS_CONSTRUCAO_2026-10-18.md`.
+
 ## Regra de execução
 
 Fluxo padrão quando o ambiente possui autenticação Git:

@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import NullPool, StaticPool
 
 from core.runtime.config import RuntimeEnvironment, RuntimeSettings
 from core.seguranca.permissoes import Papel
@@ -18,13 +18,23 @@ TENANT = "tenant-orders-center-http"
 UNIDADE = "unidade-orders-center-http"
 
 
-def _infra(monkeypatch) -> TestClient:
+def _infra(monkeypatch, *, database_url: str = "sqlite://") -> TestClient:
     monkeypatch.setenv("FM_AI_SESSION_SECRET", SESSION_SECRET)
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
+    if database_url == "sqlite://":
+        engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+    elif database_url.startswith("sqlite:////"):
+        # O servidor E2E usa conexoes independentes para requests concorrentes.
+        engine = create_engine(
+            database_url,
+            connect_args={"check_same_thread": False},
+            poolclass=NullPool,
+        )
+    else:
+        raise ValueError("E2E aceita apenas SQLite descartavel e isolado.")
     run_migrations(engine)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
 
@@ -66,7 +76,7 @@ def _infra(monkeypatch) -> TestClient:
     app = build_frontend_http_app(
         settings=RuntimeSettings(
             environment=RuntimeEnvironment.TEST,
-            database_url="sqlite://",
+            database_url=database_url,
             tenant_id=TENANT,
             unidade_id=UNIDADE,
         ),

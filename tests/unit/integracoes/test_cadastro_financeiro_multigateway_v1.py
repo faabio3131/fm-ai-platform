@@ -32,9 +32,8 @@ from infra.seguranca.modelos_orm import SecurityBase
 @pytest.mark.parametrize(
     ("servico", "provedor", "roles"),
     [
-        ("pagamentos.pix", "asaas", {"api_key"}),
-        ("pagamentos.pix", "picpay", {"client_id", "client_secret"}),
-        ("pagamentos.pix", "pagarme", {"api_key"}),
+        ("pagamentos.pix", "picpay", {"client_id", "client_secret", "webhook_token"}),
+        ("pagamentos.pix", "pagarme", {"api_key", "webhook_token"}),
         ("pagamentos.pix", "efi", {"client_id", "client_secret"}),
         ("pagamentos.cartao", "mercado_pago", {"access_token"}),
         ("pagamentos.cartao", "picpay", {"client_id", "client_secret"}),
@@ -53,10 +52,24 @@ def test_novos_provedores_apenas_cadastraveis(servico, provedor, roles):
     spec = CATALOGO_V1.obter(servico, provedor)
     assert spec.escopo_gestao is EscopoGestaoIntegracao.TENANT_MANAGED
     assert spec.credenciais_obrigatorias == roles
-    assert spec.runtime_operacional is False
+    assert spec.runtime_operacional is (servico == "pagamentos.pix" and provedor in {"picpay", "pagarme"})
     if servico == "financeiro.conta_bancaria":
         assert spec.credenciais_opcionais == {"chave_pix", "digito_conta"}
         assert "numero_conta" not in spec.parametros_obrigatorios
+
+
+def test_pagarme_checkout_cartao_usa_runtime_real():
+    spec = CATALOGO_V1.obter("pagamentos.cartao", "pagarme")
+    assert spec.runtime_operacional
+    assert spec.credenciais_obrigatorias == {"api_key", "webhook_token"}
+    assert "notification_url" in spec.parametros_obrigatorios
+
+
+def test_asaas_operacional_exige_segredo_de_webhook_e_nunca_homologa_sozinho():
+    for servico in ("pagamentos.pix", "pagamentos.cartao"):
+        spec = CATALOGO_V1.obter(servico, "asaas")
+        assert spec.runtime_operacional is True
+        assert spec.credenciais_obrigatorias == {"api_key", "webhook_token"}
 
 
 def test_mercado_pago_e_pagbank_pix_conservam_runtime_existente():

@@ -272,6 +272,10 @@
     {
       "version": "0070_ai_franchise_budget_v1",
       "sha256": "e7aa98dc047ef2c556f43d6d31c48322e894f99bed6d02da2c16bf869d66882b"
+    },
+    {
+      "version": "0071_platform_gemini_reconciliation_v1",
+      "sha256": "91a28fee0c4652899519517278a26126ec547d78696af3cdb667ed301e023541"
     }
   ]
 }
