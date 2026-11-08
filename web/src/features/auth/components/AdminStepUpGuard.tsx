@@ -81,18 +81,44 @@ export function AdminStepUpGuard({ children }: { children: ReactNode }) {
   }, [auth.status, auth.unitId]);
 
   useEffect(() => {
+    let cancelled = false;
+    let latestCheck = 0;
     const requireStepUp = () => {
+      latestCheck += 1;
       setStatus((current) =>
         current
           ? { ...current, elevado: false, expira_em: null }
           : current,
       );
     };
-    window.addEventListener(ADMIN_STEP_UP_REQUIRED_EVENT, requireStepUp);
-    return () => {
-      window.removeEventListener(ADMIN_STEP_UP_REQUIRED_EVENT, requireStepUp);
+    const recheckOnReturn = () => {
+      if (auth.status !== "authenticated" || !auth.unitId ||
+          document.visibilityState !== "visible") return;
+      const check = ++latestCheck;
+      setStatus((current) => {
+        const deadline = current?.expira_em ? Date.parse(current.expira_em) : 0;
+        return current?.elevado && (!Number.isFinite(deadline) || deadline <= Date.now())
+          ? { ...current, elevado: false, expira_em: null }
+          : current;
+      });
+      void getAdminStepUpStatus()
+        .then((next) => {
+          if (!cancelled && check === latestCheck) setStatus(next);
+        })
+        .catch(() => {
+          if (!cancelled && check === latestCheck) setStatus(null);
+        });
     };
-  }, []);
+    window.addEventListener(ADMIN_STEP_UP_REQUIRED_EVENT, requireStepUp);
+    window.addEventListener("focus", recheckOnReturn);
+    document.addEventListener("visibilitychange", recheckOnReturn);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(ADMIN_STEP_UP_REQUIRED_EVENT, requireStepUp);
+      window.removeEventListener("focus", recheckOnReturn);
+      document.removeEventListener("visibilitychange", recheckOnReturn);
+    };
+  }, [auth.status, auth.unitId]);
 
   useEffect(() => {
     if (!status?.elevado || !status.expira_em) return;
