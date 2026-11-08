@@ -16,13 +16,14 @@ Branch `fix/kordena-internal-backlog-20261107`, criada de `production`, sem alte
 - PR #207: diagnóstico HTTP 503 sanitizado do Gerente IA e teste que impede vazamento de mensagem/segredo. Commit `2a997c6`; teste específico aprovado.
 - PR #217: histórico de homologação da Atendente restaurável por 30 minutos, isolado por operador/tenant/unidade, com mensagem inicial preservada. Commit `d6ba7ae`; frontend aguardando certificação completa.
 - PR #200: feedback de gravação de voz, transcrição Gemini preservada quando há capability textual explícita, e migration **nova `0071_platform_gemini_reconciliation_v1`** (a versão `0069` já pertence a Delivery em `production`). Commit `fe985a5`; 6 testes Python, 2 Node e manifest de migration aprovados; CI/frontend ainda são gates de fechamento.
-- PR #199: responsividade do botão de voz já existia na linha `production`; preservada ao integrar a interface de gravação.
+- PR #199: responsividade do botão de voz **ainda não estava em `production`**; o delta útil foi portado para esta branch junto à recuperação de voz da #200, preservando botões de largura total no mobile. Pendente integração canônica.
 - PR #229: política de separação de gates e inventário histórico AI FinOps recuperados para documentação atualizada.
 
-## PRs antigas ainda a classificar
+## PRs históricas — classificação atual
+- #202: **encerrada sem merge**, obsoleta por depender exclusivamente da homologação Render.
+- #228: **encerrada sem merge**, referência histórica Railway/staging de 17/10, substituída pelo CURRENT Contabo.
 - #224: atribuição de SQL do checkout; avaliar integração do diagnóstico em `production` sem reintroduzir dependências Railway.
-- #228: reconciliação documental de Railway — histórica, não fonte de deploy atual.
-- #202 e #203: infraestrutura/renderização Render — divergente da autoridade Contabo; não mesclar diretamente.
+- #203: infraestrutura Render com outros deltas de UI; requer análise seletiva antes de encerrar, sem merge cego.
 - #199, #200, #207, #217 e #229: encerrar somente após incorporar e certificar os deltas úteis na linha canônica. Não descartar histórico prematuramente.
 
 ## Pendências internas que NÃO podem ser confundidas com configuração externa
