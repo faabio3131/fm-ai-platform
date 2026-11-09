@@ -462,3 +462,53 @@ def test_issuer_selfservice_validates_document_and_jurisdiction(monkeypatch) -> 
     unrecognized_key = _issuer_payload()
     unrecognized_key["tenant_id"] = "other-tenant"
     assert client.post(route, json=unrecognized_key).status_code == 422
+
+
+def test_issuer_selfservice_revision_preserves_identity_and_rejects_stale_write(
+    monkeypatch,
+) -> None:
+    client = _infra(monkeypatch)
+    _login(client)
+    route = "/v1/admin/fiscal/issuer-profile"
+    assert client.post(route, json=_issuer_payload()).status_code == 201
+    old_profile = client.get(route).json()["profile"]
+
+    revision = _issuer_payload()
+    revision["expected_version"] = old_profile["version"]
+    revision["legal_name"] = "Restaurante Versao Dois LTDA"
+    result = client.post(
+        f"{route}/revisions",
+        json=revision,
+        headers={"X-Unit-ID": OUTRA_UNIDADE, "X-Tenant-ID": "spoof"},
+    )
+    assert result.status_code == 201, result.text
+    assert result.json()["unit_id"] == UNIDADE
+    new_profile = result.json()["profile"]
+    assert new_profile["version"] == 2
+    assert new_profile["profile_id"] == old_profile["profile_id"]
+    assert new_profile["legal_name"] == "Restaurante Versao Dois LTDA"
+    assert new_profile["effective_from"] > old_profile["effective_from"]
+
+    active = client.get(route).json()["profile"]
+    assert active["version"] == 2
+    assert active["legal_name"] == "Restaurante Versao Dois LTDA"
+
+    stale = client.post(f"{route}/revisions", json=revision)
+    assert stale.status_code == 409
+    assert stale.json() == {"erro": "fiscal.perfil_ja_cadastrado"}
+
+    assert client.get(f"{route}?environment=production").json()["configured"] is False
+
+
+def test_issuer_revision_requires_existing_profile_and_rejects_scope_spoof(
+    monkeypatch,
+) -> None:
+    client = _infra(monkeypatch)
+    _login(client)
+    route = "/v1/admin/fiscal/issuer-profile/revisions"
+    revision = _issuer_payload()
+    revision["expected_version"] = 1
+    revision["unit_id"] = OUTRA_UNIDADE
+    assert client.post(route, json=revision).status_code == 422
+    revision.pop("unit_id")
+    assert client.post(route, json=revision).status_code == 404
