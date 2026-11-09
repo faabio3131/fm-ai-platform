@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Annotated, Any
+from uuid import uuid4
 
 from fastapi import APIRouter, Query, Request, status
 from fastapi.responses import JSONResponse
@@ -29,14 +30,28 @@ from infra.fiscal.modelos_orm import (
     FiscalOutboxORM,
     FiscalProductBindingORM,
 )
+from infra.fiscal.perfis_sqlalchemy import (
+    FiscalIssuerProfileStoreSQLAlchemy,
+    FiscalProfileConflictError,
+    FiscalProfileNotFoundError,
+    FiscalProfileOverlapError,
+)
 from infra.integracoes.modelos_orm import ServicoExternoConfigORM
 from infra.legacy_product_scope import ErroEscopoLojaLegada, listar_produtos_legados
 from infra.procurement.modelos_orm import PedidoCompraORM, RecebimentoCompraORM
 from kordena_fiscal.domain import (
+    BrazilianJurisdiction,
+    CnaeCode,
+    Cnpj,
     ElectronicInvoiceModel,
     ExecutionScope,
+    FiscalAddress,
     FiscalDomainError,
     FiscalEnvironment,
+    FiscalProfile,
+    MunicipalRegistration,
+    StateRegistration,
+    TaxRegimeCode,
 )
 from kordena_fiscal.operations import (
     CancellationRequest,
@@ -48,6 +63,113 @@ from kordena_fiscal.xml import NfeAccessKey
 
 SessionFactory = Callable[[], Session]
 FiscalOperationsGatewayFactory = Callable[[Session], FiscalOperationsGateway]
+
+
+
+class FiscalIssuerAddressIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    street: str = Field(min_length=1, max_length=120)
+    number: str = Field(min_length=1, max_length=60)
+    district: str = Field(min_length=1, max_length=60)
+    municipality_name: str = Field(min_length=1, max_length=60)
+    municipality_ibge_code: str = Field(min_length=7, max_length=7)
+    state_code: str = Field(min_length=2, max_length=2)
+    postal_code: str = Field(min_length=8, max_length=16)
+    complement: str | None = Field(default=None, max_length=60)
+
+
+class FiscalIssuerProfileIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    environment: str = "homologation"
+    cnpj: str = Field(min_length=14, max_length=32)
+    legal_name: str = Field(min_length=1, max_length=120)
+    trade_name: str | None = Field(default=None, max_length=120)
+    tax_regime: int = Field(ge=1, le=4)
+    state_registration_number: str | None = Field(default=None, max_length=32)
+    state_registration_exempt: bool = False
+    municipal_registration: str | None = Field(default=None, max_length=32)
+    primary_cnae: str = Field(min_length=7, max_length=16)
+    address: FiscalIssuerAddressIn
+
+
+def _issuer_snapshot(profile: FiscalProfile) -> dict[str, Any]:
+    address = profile.address
+    return {
+        "tenant_id": profile.scope.tenant_id,
+        "unit_id": profile.scope.unit_id,
+        "environment": profile.scope.environment.value,
+        "profile_id": profile.profile_id,
+        "version": profile.version,
+        "cnpj": profile.cnpj.value,
+        "legal_name": profile.legal_name,
+        "trade_name": profile.trade_name,
+        "tax_regime": int(profile.tax_regime),
+        "state_registration_number": profile.state_registration.number,
+        "state_registration_exempt": profile.state_registration.exempt,
+        "municipal_registration": (
+            profile.municipal_registration.number
+            if profile.municipal_registration else None
+        ),
+        "primary_cnae": profile.primary_cnae.value,
+        "address": {
+            "street": address.street,
+            "number": address.number,
+            "district": address.district,
+            "municipality_name": address.municipality_name,
+            "municipality_ibge_code": address.jurisdiction.municipality_ibge_code,
+            "state_code": address.jurisdiction.state_code,
+            "postal_code": address.postal_code,
+            "complement": address.complement,
+        },
+        "effective_from": _dt(profile.effective_from),
+        "effective_to": _dt(profile.effective_to),
+    }
+
+
+def _issuer_profile_from_input(
+    payload: FiscalIssuerProfileIn,
+    scope: ExecutionScope,
+    *,
+    profile_id: str | None = None,
+    version: int = 1,
+) -> FiscalProfile:
+    address = payload.address
+    return FiscalProfile(
+        profile_id=profile_id or f"issuer-{uuid4().hex}",
+        scope=scope,
+        cnpj=Cnpj(payload.cnpj),
+        legal_name=payload.legal_name,
+        trade_name=payload.trade_name,
+        tax_regime=TaxRegimeCode(payload.tax_regime),
+        state_registration=StateRegistration(
+            state_code=address.state_code,
+            number=payload.state_registration_number,
+            exempt=payload.state_registration_exempt,
+        ),
+        municipal_registration=(
+            MunicipalRegistration(payload.municipal_registration)
+            if payload.municipal_registration else None
+        ),
+        primary_cnae=CnaeCode(payload.primary_cnae),
+        address=FiscalAddress(
+            street=address.street,
+            number=address.number,
+            district=address.district,
+            municipality_name=address.municipality_name,
+            jurisdiction=BrazilianJurisdiction(
+                state_code=address.state_code,
+                municipality_ibge_code=address.municipality_ibge_code,
+            ),
+            postal_code=address.postal_code,
+            complement=address.complement,
+        ),
+        effective_from=datetime.now(timezone.utc),
+        version=version,
+    )
+
+
+class FiscalIssuerRevisionIn(FiscalIssuerProfileIn):
+    expected_version: int = Field(ge=1)
 
 
 class FiscalCancelIn(BaseModel):
@@ -79,6 +201,10 @@ def _tratar_erro(exc: Exception) -> JSONResponse:
             status.HTTP_403_FORBIDDEN,
             str(getattr(exc, "codigo", str(exc) or "seguranca.permissao_insuficiente")),
         )
+    if isinstance(exc, FiscalProfileNotFoundError):
+        return _erro(status.HTTP_404_NOT_FOUND, "fiscal.perfil_nao_encontrado")
+    if isinstance(exc, (FiscalProfileOverlapError, FiscalProfileConflictError)):
+        return _erro(status.HTTP_409_CONFLICT, "fiscal.perfil_ja_cadastrado")
     if isinstance(exc, (ValueError, TypeError, FiscalDomainError)):
         return _erro(status.HTTP_400_BAD_REQUEST, str(exc) or "fiscal.parametro_invalido")
     return _erro(status.HTTP_503_SERVICE_UNAVAILABLE, "fiscal.web_indisponivel")
@@ -150,6 +276,124 @@ def build_admin_fiscal_router(
     operations_gateway_factory: FiscalOperationsGatewayFactory | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/v1/admin/fiscal", tags=["admin-fiscal"])
+
+    @router.get("/issuer-profile", response_model=None)
+    def get_issuer_profile(
+        request: Request,
+        environment: Annotated[str, Query()] = "homologation",
+    ) -> dict[str, Any] | JSONResponse:
+        """Read the active issuer identity for the signed tenant/unit and environment."""
+        try:
+            identidade = _identity(
+                request, auth_runtime, permission=Permissao.FISCAL_VISUALIZAR
+            )
+            env = _environment(environment)
+            scope = ExecutionScope(
+                tenant_id=identidade.tenant_id,
+                unit_id=identidade.unidade_id,
+                environment=env,
+                correlation_id=uuid4().hex,
+            )
+            try:
+                profile = FiscalIssuerProfileStoreSQLAlchemy(
+                    session_factory
+                ).resolve(scope=scope, issued_at=datetime.now(timezone.utc))
+            except FiscalProfileNotFoundError:
+                return {
+                    "configured": False,
+                    "tenant_id": identidade.tenant_id,
+                    "unit_id": identidade.unidade_id,
+                    "environment": env.value,
+                    "profile": None,
+                }
+            return {
+                "configured": True,
+                "tenant_id": identidade.tenant_id,
+                "unit_id": identidade.unidade_id,
+                "environment": env.value,
+                "profile": _issuer_snapshot(profile),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return _tratar_erro(exc)
+
+    @router.post(
+        "/issuer-profile", response_model=None, status_code=status.HTTP_201_CREATED
+    )
+    def register_issuer_profile(
+        request: Request,
+        payload: FiscalIssuerProfileIn,
+    ) -> dict[str, Any] | JSONResponse:
+        """Initial issuer registration; versions cannot be overwritten or forged."""
+        try:
+            identidade = _identity(
+                request, auth_runtime, permission=Permissao.FISCAL_CONFIGURAR
+            )
+            env = _environment(payload.environment)
+            scope = ExecutionScope(
+                tenant_id=identidade.tenant_id,
+                unit_id=identidade.unidade_id,
+                environment=env,
+                correlation_id=uuid4().hex,
+            )
+            profile = _issuer_profile_from_input(payload, scope)
+            stored = FiscalIssuerProfileStoreSQLAlchemy(
+                session_factory
+            ).save(profile)
+            return {
+                "configured": True,
+                "tenant_id": identidade.tenant_id,
+                "unit_id": identidade.unidade_id,
+                "environment": env.value,
+                "profile": _issuer_snapshot(stored),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return _tratar_erro(exc)
+
+
+    @router.post(
+        "/issuer-profile/revisions",
+        response_model=None,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def revise_issuer_profile(
+        request: Request, payload: FiscalIssuerRevisionIn
+    ) -> dict[str, Any] | JSONResponse:
+        """Replace the active issuer by appending a governed historical version."""
+        try:
+            identidade = _identity(
+                request, auth_runtime, permission=Permissao.FISCAL_CONFIGURAR
+            )
+            env = _environment(payload.environment)
+            scope = ExecutionScope(
+                tenant_id=identidade.tenant_id,
+                unit_id=identidade.unidade_id,
+                environment=env,
+                correlation_id=uuid4().hex,
+            )
+            store = FiscalIssuerProfileStoreSQLAlchemy(session_factory)
+            current = store.resolve(
+                scope=scope, issued_at=datetime.now(timezone.utc)
+            )
+            if current.version != payload.expected_version:
+                raise FiscalProfileConflictError(
+                    "issuer fiscal profile revision is stale"
+                )
+            candidate = _issuer_profile_from_input(
+                payload,
+                scope,
+                profile_id=current.profile_id,
+                version=current.version + 1,
+            )
+            stored = store.revise(candidate, expected_version=payload.expected_version)
+            return {
+                "configured": True,
+                "tenant_id": identidade.tenant_id,
+                "unit_id": identidade.unidade_id,
+                "environment": env.value,
+                "profile": _issuer_snapshot(stored),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return _tratar_erro(exc)
 
     @router.get("/workspace", response_model=None)
     def workspace(

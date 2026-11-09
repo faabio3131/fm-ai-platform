@@ -197,3 +197,83 @@ export async function inutilizeFiscalNumbers(payload: {
     body: JSON.stringify(payload),
   });
 }
+
+
+export interface FiscalIssuerAddress {
+  street: string;
+  number: string;
+  district: string;
+  municipality_name: string;
+  municipality_ibge_code: string;
+  state_code: string;
+  postal_code: string;
+  complement: string | null;
+}
+
+export interface FiscalIssuerProfile {
+  tenant_id: string;
+  unit_id: string;
+  environment: FiscalEnvironment;
+  profile_id: string;
+  version: number;
+  cnpj: string;
+  legal_name: string;
+  trade_name: string | null;
+  tax_regime: number;
+  state_registration_number: string | null;
+  state_registration_exempt: boolean;
+  municipal_registration: string | null;
+  primary_cnae: string;
+  address: FiscalIssuerAddress;
+  effective_from: string;
+  effective_to: string | null;
+}
+
+export interface FiscalIssuerResponse {
+  configured: boolean;
+  tenant_id: string;
+  unit_id: string;
+  environment: FiscalEnvironment;
+  profile: FiscalIssuerProfile | null;
+}
+
+export type RegisterFiscalIssuerPayload = {
+  environment: FiscalEnvironment;
+  cnpj: string;
+  legal_name: string;
+  trade_name: string | null;
+  tax_regime: number;
+  state_registration_number: string | null;
+  state_registration_exempt: boolean;
+  municipal_registration: string | null;
+  primary_cnae: string;
+  address: FiscalIssuerAddress;
+};
+
+export async function getFiscalIssuerProfile(
+  environment: FiscalEnvironment,
+): Promise<FiscalIssuerResponse> {
+  return apiRequest<FiscalIssuerResponse>(
+    `/v1/admin/fiscal/issuer-profile?environment=${environment}`,
+    { credentials: "include" },
+  );
+}
+
+export async function registerFiscalIssuerProfile(
+  payload: RegisterFiscalIssuerPayload,
+): Promise<FiscalIssuerResponse> {
+  return apiRequest<FiscalIssuerResponse>(
+    "/v1/admin/fiscal/issuer-profile",
+    { method: "POST", credentials: "include", body: JSON.stringify(payload) },
+  );
+}
+
+
+export async function reviseFiscalIssuerProfile(
+  payload: RegisterFiscalIssuerPayload & { expected_version: number },
+): Promise<FiscalIssuerResponse> {
+  return apiRequest<FiscalIssuerResponse>(
+    "/v1/admin/fiscal/issuer-profile/revisions",
+    { method: "POST", credentials: "include", body: JSON.stringify(payload) },
+  );
+}
