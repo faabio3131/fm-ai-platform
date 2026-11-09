@@ -356,3 +356,109 @@ def test_wp031j_sensitive_operations_use_injected_fiscal_v1_gateway(monkeypatch)
     assert inutilize.status_code == 200
     assert inutilize.json()["status"] == "accepted"
     assert inutilize.json()["event_protocol_reference"]
+
+
+def _issuer_payload(*, environment: str = "homologation") -> dict[str, object]:
+    return {
+        "environment": environment,
+        "cnpj": "11222333000181",
+        "legal_name": "Restaurante de Teste V1 LTDA",
+        "trade_name": "Cozinha de Teste",
+        "tax_regime": 1,
+        "state_registration_number": None,
+        "state_registration_exempt": True,
+        "municipal_registration": "123456",
+        "primary_cnae": "5611201",
+        "address": {
+            "street": "Rua Exemplo",
+            "number": "120",
+            "district": "Centro",
+            "municipality_name": "Sao Paulo",
+            "municipality_ibge_code": "3550308",
+            "state_code": "SP",
+            "postal_code": "01001000",
+            "complement": None,
+        },
+    }
+
+
+def test_issuer_selfservice_requires_signed_admin_stepup(monkeypatch) -> None:
+    client = _infra(monkeypatch)
+    route = "/v1/admin/fiscal/issuer-profile"
+    assert client.get(route).status_code == 401
+    assert client.post(route, json=_issuer_payload()).status_code == 401
+
+    _login(client, "gerente-wp031j@example.com", stepup=False)
+    assert client.get(route).status_code == 403
+    assert client.post(route, json=_issuer_payload()).status_code == 403
+
+    client = _infra(monkeypatch)
+    _login(client, stepup=False)
+    assert client.get(route).json() == {"erro": "seguranca.admin_step_up_exigido"}
+    assert client.post(route, json=_issuer_payload()).status_code == 403
+
+
+def test_issuer_selfservice_persists_versioned_scope_and_prevents_duplicate(
+    monkeypatch,
+) -> None:
+    client = _infra(monkeypatch)
+    _login(client)
+    route = "/v1/admin/fiscal/issuer-profile"
+    before = client.get(route)
+    assert before.status_code == 200
+    assert before.json()["configured"] is False
+
+    created = client.post(
+        route,
+        json=_issuer_payload(),
+        headers={"X-Tenant-ID": "other-tenant", "X-Unit-ID": OUTRA_UNIDADE},
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["profile"]["cnpj"] == "11222333000181"
+    assert created.json()["profile"]["version"] == 1
+    assert created.json()["unit_id"] == UNIDADE
+    assert created.json()["tenant_id"] == TENANT
+
+    fetched = client.get(
+        route,
+        headers={"X-Tenant-ID": "other-tenant", "X-Unit-ID": OUTRA_UNIDADE},
+    )
+    assert fetched.status_code == 200
+    assert fetched.json()["profile"]["legal_name"] == "Restaurante de Teste V1 LTDA"
+    assert fetched.json()["profile"]["address"]["municipality_ibge_code"] == "3550308"
+    assert fetched.json()["unit_id"] == UNIDADE
+
+    duplicate = client.post(route, json=_issuer_payload())
+    assert duplicate.status_code == 409
+    assert duplicate.json() == {"erro": "fiscal.perfil_ja_cadastrado"}
+
+    production = client.get(f"{route}?environment=production")
+    assert production.status_code == 200
+    assert production.json()["configured"] is False
+    assert client.post(route, json=_issuer_payload(environment="production")).status_code == 201
+    assert client.get(f"{route}?environment=production").json()["configured"] is True
+
+
+def test_issuer_selfservice_validates_document_and_jurisdiction(monkeypatch) -> None:
+    client = _infra(monkeypatch)
+    _login(client)
+    route = "/v1/admin/fiscal/issuer-profile"
+
+    malformed_cnpj = _issuer_payload()
+    malformed_cnpj["cnpj"] = "00000000000000"
+    response = client.post(route, json=malformed_cnpj)
+    assert response.status_code == 400
+
+    invalid_municipality = _issuer_payload()
+    invalid_municipality["address"]["municipality_ibge_code"] = "123"
+    response = client.post(route, json=invalid_municipality)
+    assert response.status_code == 422
+
+    invalid_environment = _issuer_payload(environment="unsafe")
+    response = client.post(route, json=invalid_environment)
+    assert response.status_code == 400
+    assert response.json() == {"erro": "fiscal.ambiente_invalido"}
+
+    unrecognized_key = _issuer_payload()
+    unrecognized_key["tenant_id"] = "other-tenant"
+    assert client.post(route, json=unrecognized_key).status_code == 422
