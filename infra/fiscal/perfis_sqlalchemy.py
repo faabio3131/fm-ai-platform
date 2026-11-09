@@ -550,6 +550,70 @@ class FiscalProductProfileStoreSQLAlchemy:
             session.flush()
         return profile
 
+    def revise(
+        self,
+        profile: FiscalProductProfile,
+        *,
+        expected_version: int,
+    ) -> FiscalProductProfile:
+        """Atomically close the active product classification and append a revision.
+
+        The canonical product id and profile identity are preserved. Old snapshots
+        remain resolvable for invoices issued before the revision.
+        """
+        checked_version = _profile_version(expected_version)
+        if profile.version != checked_version + 1:
+            raise FiscalProfileConflictError("product fiscal revision version is invalid")
+        with self._session_factory() as session, session.begin():
+            rows = session.scalars(
+                select(FiscalProductBindingORM)
+                .where(
+                    FiscalProductBindingORM.tenant_id == profile.scope.tenant_id,
+                    FiscalProductBindingORM.unit_id == profile.scope.unit_id,
+                    FiscalProductBindingORM.environment == profile.scope.environment.value,
+                    FiscalProductBindingORM.product_id == profile.product_id,
+                )
+                .order_by(FiscalProductBindingORM.profile_version.desc())
+                .with_for_update()
+            ).all()
+            if not rows:
+                raise FiscalProfileNotFoundError("product fiscal profile not found")
+            current = rows[0]
+            previous = json.loads(current.payload_json)
+            if (
+                current.profile_version != checked_version
+                or current.valid_until is not None
+                or previous["profile_id"] != profile.profile_id
+                or previous["product_id"] != profile.product_id
+            ):
+                raise FiscalProfileConflictError(
+                    "product fiscal profile revision is stale or superseded"
+                )
+            current_from = _utc(current.valid_from)
+            new_from = _utc(profile.effective_from)
+            if current_from is None or new_from is None or new_from <= current_from:
+                raise FiscalProfileConflictError(
+                    "product fiscal revision must begin after current version"
+                )
+
+            previous["effective_to"] = _instant(profile.effective_from)
+            current.payload_json = _canonical_json(previous)
+            current.valid_until = new_from
+            session.add(
+                FiscalProductBindingORM(
+                    tenant_id=profile.scope.tenant_id,
+                    unit_id=profile.scope.unit_id,
+                    environment=profile.scope.environment.value,
+                    product_id=profile.product_id,
+                    profile_version=profile.version,
+                    payload_json=_canonical_json(_product_payload(profile)),
+                    valid_from=new_from,
+                    valid_until=None,
+                )
+            )
+            session.flush()
+        return profile
+
     def resolve(
         self,
         *,
