@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FiscalIssuerProfileEditor } from "@/features/backoffice/fiscal/components/FiscalIssuerProfileEditor";
+import { FiscalProductProfileEditor } from "@/features/backoffice/fiscal/components/FiscalProductProfileEditor";
 import {
   cancelFiscalDocument,
   type FiscalEnvironment,
@@ -160,6 +161,11 @@ export function FiscalWorkspace() {
       {data ? (
         <>
           <FiscalIssuerProfileEditor key={environment} environment={environment} />
+          <FiscalProductProfileEditor
+            key={`products-${environment}`}
+            environment={environment}
+            onSaved={() => void load(environment)}
+          />
 
           <section aria-label="Resumo fiscal" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {[
@@ -376,7 +382,12 @@ export function FiscalWorkspace() {
 
           <section className="grid gap-4 lg:grid-cols-2">
             <article className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-              <h2 className="font-semibold">Produtos com pendência fiscal</h2>
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="font-semibold">Produtos com pendência fiscal</h2>
+                <a className="text-sm font-medium text-blue-300 underline" href="#cadastro-fiscal-produtos">
+                  Classificar produtos
+                </a>
+              </div>
               {!data.products_pending_fiscal.available ? (
                 <EmptyState>
                   O catálogo legado não está mapeado para esta unidade; nenhuma pendência foi inferida.
