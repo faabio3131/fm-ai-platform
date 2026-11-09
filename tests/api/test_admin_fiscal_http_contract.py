@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import MetaData, Table, create_engine, insert
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -12,6 +12,7 @@ from core.seguranca.permissoes import Papel
 from http_api.frontend_app import build_frontend_http_app
 from infra.fiscal.modelos_orm import FiscalArchiveORM, FiscalDocumentProjectionORM
 from infra.integracoes.modelos_orm import ServicoExternoConfigORM
+from infra.legacy_product_scope import garantir_loja_legada_para_escopo
 from infra.seguranca.adaptador_sqlalchemy import RepositorioIdentidadesSQLAlchemy
 from infra.seguranca.segredos_orm import SegredoIntegracaoORM
 from kordena_fiscal.domain import Cnpj, ElectronicInvoiceModel
@@ -28,7 +29,7 @@ ADMIN_EMAIL = "admin-wp031j@example.com"
 NOW = datetime(2026, 9, 20, 18, 0, tzinfo=timezone.utc)
 
 
-def _infra(monkeypatch, *, gateway_factory=None) -> TestClient:
+def _infra(monkeypatch, *, gateway_factory=None, seed_products: bool = False) -> TestClient:
     monkeypatch.setenv("FM_AI_SESSION_SECRET", SESSION_SECRET)
     engine = create_engine(
         "sqlite://",
@@ -171,6 +172,44 @@ def _infra(monkeypatch, *, gateway_factory=None) -> TestClient:
             ]
         )
         session.commit()
+
+    if seed_products:
+        with factory() as session:
+            loja_id = garantir_loja_legada_para_escopo(
+                session,
+                tenant_id=TENANT,
+                unidade_id=UNIDADE,
+                nome_fantasia="Restaurante Teste",
+            )
+            loja_outra = garantir_loja_legada_para_escopo(
+                session,
+                tenant_id=TENANT,
+                unidade_id=OUTRA_UNIDADE,
+                nome_fantasia="Outra unidade",
+            )
+            produtos = Table(
+                "produtos", MetaData(), autoload_with=session.connection()
+            )
+            session.execute(
+                insert(produtos),
+                [
+                    {
+                        "id": 42,
+                        "nome": "Pizza Portuguesa",
+                        "loja_id": loja_id,
+                        "preco_venda": 69.9,
+                        "ativo": True,
+                    },
+                    {
+                        "id": 43,
+                        "nome": "Pizza outra unidade",
+                        "loja_id": loja_outra,
+                        "preco_venda": 79.9,
+                        "ativo": True,
+                    },
+                ],
+            )
+            session.commit()
 
     app = build_frontend_http_app(
         settings=RuntimeSettings(
@@ -512,3 +551,148 @@ def test_issuer_revision_requires_existing_profile_and_rejects_scope_spoof(
     assert client.post(route, json=revision).status_code == 422
     revision.pop("unit_id")
     assert client.post(route, json=revision).status_code == 404
+
+
+def _product_fiscal_payload(
+    *, environment: str = "homologation"
+) -> dict[str, object]:
+    return {
+        "environment": environment,
+        "commercial_code": "PIZZA-42",
+        "description": "Pizza Portuguesa",
+        "ncm": "21069090",
+        "cest": None,
+        "commercial_unit": "UN",
+        "taxable_unit": "UN",
+        "origin": 0,
+        "gtin": "SEM GTIN",
+        "fiscal_benefit_code": None,
+        "ibs_cbs_classification_code": None,
+    }
+
+
+def test_fiscal_products_require_signed_admin_and_stepup(monkeypatch) -> None:
+    route = "/v1/admin/fiscal/products"
+    client = _infra(monkeypatch, seed_products=True)
+    assert client.get(f"{route}/fiscal-catalog").status_code == 401
+    assert client.get(f"{route}/42/fiscal-profile").status_code == 401
+    assert client.post(
+        f"{route}/42/fiscal-profile", json=_product_fiscal_payload()
+    ).status_code == 401
+
+    _login(client, "gerente-wp031j@example.com", stepup=False)
+    assert client.get(f"{route}/fiscal-catalog").status_code == 403
+    assert client.get(f"{route}/42/fiscal-profile").status_code == 403
+    assert client.post(
+        f"{route}/42/fiscal-profile", json=_product_fiscal_payload()
+    ).status_code == 403
+
+    client = _infra(monkeypatch, seed_products=True)
+    _login(client, stepup=False)
+    assert client.get(f"{route}/fiscal-catalog").status_code == 403
+    assert client.post(
+        f"{route}/42/fiscal-profile", json=_product_fiscal_payload()
+    ).json() == {"erro": "seguranca.admin_step_up_exigido"}
+
+
+def test_fiscal_product_catalog_paginates_and_isolates_unit(monkeypatch) -> None:
+    client = _infra(monkeypatch, seed_products=True)
+    _login(client)
+    route = "/v1/admin/fiscal/products"
+    catalog = client.get(f"{route}/fiscal-catalog?environment=homologation")
+    assert catalog.status_code == 200, catalog.text
+    payload = catalog.json()
+    assert payload["available"] is True
+    assert payload["total"] == 1
+    assert payload["items"] == [
+        {
+            "product_id": "42",
+            "name": "Pizza Portuguesa",
+            "classified": False,
+            "version": None,
+        }
+    ]
+    assert client.get(
+        f"{route}/fiscal-catalog?search=PORTUGUESA"
+    ).json()["total"] == 1
+    assert client.get(f"{route}/fiscal-catalog?offset=1").json()["items"] == []
+    assert client.get(f"{route}/fiscal-catalog?search=inexistente").json()["total"] == 0
+    assert client.get(f"{route}/43/fiscal-profile").status_code == 404
+    assert client.post(
+        f"{route}/43/fiscal-profile",
+        json=_product_fiscal_payload(),
+        headers={"X-Tenant-ID": "outro", "X-Unit-ID": OUTRA_UNIDADE},
+    ).status_code == 404
+
+
+def test_fiscal_product_create_revise_and_historical_scope(monkeypatch) -> None:
+    client = _infra(monkeypatch, seed_products=True)
+    _login(client)
+    base = "/v1/admin/fiscal/products/42/fiscal-profile"
+    before = client.get(base)
+    assert before.status_code == 200
+    assert before.json()["configured"] is False
+
+    created = client.post(
+        base,
+        json=_product_fiscal_payload(),
+        headers={"X-Tenant-ID": "spoof", "X-Unit-ID": OUTRA_UNIDADE},
+    )
+    assert created.status_code == 201, created.text
+    profile = created.json()["profile"]
+    assert profile["tenant_id"] == TENANT
+    assert profile["unit_id"] == UNIDADE
+    assert profile["product_id"] == "42"
+    assert profile["version"] == 1
+    assert profile["ncm"] == "21069090"
+    assert client.post(base, json=_product_fiscal_payload()).status_code == 409
+    assert client.get(
+        "/v1/admin/fiscal/products/fiscal-catalog"
+    ).json()["items"][0]["classified"] is True
+
+    revision = _product_fiscal_payload()
+    revision["expected_version"] = 1
+    revision["ncm"] = "22029900"
+    changed = client.post(f"{base}/revisions", json=revision)
+    assert changed.status_code == 201, changed.text
+    updated = changed.json()["profile"]
+    assert updated["profile_id"] == profile["profile_id"]
+    assert updated["version"] == 2
+    assert updated["ncm"] == "22029900"
+    assert client.get(base).json()["profile"]["version"] == 2
+    assert client.post(f"{base}/revisions", json=revision).status_code == 409
+    assert client.get(
+        "/v1/admin/fiscal/products/fiscal-catalog"
+    ).json()["items"][0]["version"] == 2
+    assert client.get(f"{base}?environment=production").json()["configured"] is False
+    assert client.post(
+        base, json=_product_fiscal_payload(environment="production")
+    ).status_code == 201
+
+
+def test_fiscal_product_invalid_data_and_spoof_fail_closed(monkeypatch) -> None:
+    client = _infra(monkeypatch, seed_products=True)
+    _login(client)
+    base = "/v1/admin/fiscal/products/42/fiscal-profile"
+    invalid = _product_fiscal_payload()
+    invalid["ncm"] = "INVALIDO"
+    assert client.post(base, json=invalid).status_code == 400
+    invalid = _product_fiscal_payload()
+    invalid["gtin"] = "123"
+    assert client.post(base, json=invalid).status_code == 400
+    invalid = _product_fiscal_payload()
+    invalid["tenant_id"] = "outro"
+    assert client.post(base, json=invalid).status_code == 422
+    assert client.post(
+        base, json=_product_fiscal_payload(environment="unsafe")
+    ).status_code == 400
+    assert client.get(
+        "/v1/admin/fiscal/products/0/fiscal-profile"
+    ).status_code == 400
+    assert client.get(
+        "/v1/admin/fiscal/products/invalid/fiscal-profile"
+    ).status_code == 400
+    assert client.get(
+        "/v1/admin/fiscal/products/43/fiscal-profile",
+        headers={"X-Tenant-ID": "outro", "X-Unit-ID": OUTRA_UNIDADE},
+    ).status_code == 404
