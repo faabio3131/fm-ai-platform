@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -539,6 +540,60 @@ def test_wp031d_product_resolver_fails_closed_on_persisted_identity_drift() -> N
     with pytest.raises(FiscalProfileStoreError, match="identity mismatch"):
         store.resolve(
             scope=_scope(),
+            product_id="42",
+            issued_at=NOW,
+        )
+
+
+def test_product_fiscal_revision_is_atomic_historical_and_scope_safe() -> None:
+    sessions = _factory()
+    store = FiscalProductProfileStoreSQLAlchemy(sessions)
+    original = _product(
+        product_id="42", effective_from=NOW - timedelta(days=10)
+    )
+    store.save(original)
+    revision = replace(
+        original,
+        version=2,
+        effective_from=NOW - timedelta(days=1),
+        description="Pizza Atualizada",
+    )
+    result = store.revise(revision, expected_version=1)
+    assert result.version == 2
+    historical = store.resolve(
+        scope=_scope(correlation="corr-old"),
+        product_id="42",
+        issued_at=NOW - timedelta(days=3),
+    )
+    current = store.resolve(
+        scope=_scope(correlation="corr-current"),
+        product_id="42",
+        issued_at=NOW,
+    )
+    assert historical.version == 1
+    assert historical.effective_to == revision.effective_from
+    assert historical.description == "X-Burger"
+    assert current.version == 2
+    assert current.description == "Pizza Atualizada"
+    assert current.profile_id == historical.profile_id
+
+    with pytest.raises(FiscalProfileConflictError):
+        store.revise(revision, expected_version=1)
+    with pytest.raises(FiscalProfileConflictError):
+        store.revise(
+            replace(revision, version=3, profile_id="outro-perfil"),
+            expected_version=2,
+        )
+
+    with pytest.raises(FiscalProfileNotFoundError):
+        store.resolve(
+            scope=_scope(unit="unit-other"),
+            product_id="42",
+            issued_at=NOW,
+        )
+    with pytest.raises(FiscalProfileNotFoundError):
+        store.resolve(
+            scope=_scope(environment=FiscalEnvironment.PRODUCTION),
             product_id="42",
             issued_at=NOW,
         )
