@@ -32,6 +32,7 @@ from infra.fiscal.modelos_orm import (
 )
 from infra.fiscal.perfis_sqlalchemy import (
     FiscalIssuerProfileStoreSQLAlchemy,
+    FiscalProductProfileStoreSQLAlchemy,
     FiscalProfileConflictError,
     FiscalProfileNotFoundError,
     FiscalProfileOverlapError,
@@ -41,6 +42,7 @@ from infra.legacy_product_scope import ErroEscopoLojaLegada, listar_produtos_leg
 from infra.procurement.modelos_orm import PedidoCompraORM, RecebimentoCompraORM
 from kordena_fiscal.domain import (
     BrazilianJurisdiction,
+    CestCode,
     CnaeCode,
     Cnpj,
     ElectronicInvoiceModel,
@@ -49,8 +51,14 @@ from kordena_fiscal.domain import (
     FiscalDomainError,
     FiscalEnvironment,
     FiscalProfile,
+    FiscalProductProfile,
+    FiscalUnitCode,
+    Gtin,
     MunicipalRegistration,
+    NcmCode,
+    ProductOrigin,
     StateRegistration,
+    TaxClassificationHints,
     TaxRegimeCode,
 )
 from kordena_fiscal.operations import (
@@ -172,6 +180,109 @@ class FiscalIssuerRevisionIn(FiscalIssuerProfileIn):
     expected_version: int = Field(ge=1)
 
 
+
+class FiscalProductProfileIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    environment: str = "homologation"
+    commercial_code: str = Field(min_length=1, max_length=60)
+    description: str = Field(min_length=1, max_length=120)
+    ncm: str = Field(min_length=8, max_length=12)
+    cest: str | None = Field(default=None, max_length=12)
+    commercial_unit: str = Field(min_length=1, max_length=6)
+    taxable_unit: str = Field(min_length=1, max_length=6)
+    origin: int = Field(ge=0, le=8)
+    gtin: str | None = Field(default=None, max_length=18)
+    fiscal_benefit_code: str | None = Field(default=None, max_length=32)
+    ibs_cbs_classification_code: str | None = Field(default=None, max_length=32)
+
+
+class FiscalProductRevisionIn(FiscalProductProfileIn):
+    expected_version: int = Field(ge=1)
+
+
+def _product_snapshot(profile: FiscalProductProfile) -> dict[str, Any]:
+    return {
+        "tenant_id": profile.scope.tenant_id,
+        "unit_id": profile.scope.unit_id,
+        "environment": profile.scope.environment.value,
+        "profile_id": profile.profile_id,
+        "product_id": profile.product_id,
+        "version": profile.version,
+        "commercial_code": profile.commercial_code,
+        "description": profile.description,
+        "ncm": profile.ncm.value,
+        "cest": profile.cest.value if profile.cest is not None else None,
+        "commercial_unit": profile.commercial_unit.value,
+        "taxable_unit": profile.taxable_unit.value,
+        "origin": int(profile.origin),
+        "gtin": profile.gtin.value if profile.gtin is not None else None,
+        "fiscal_benefit_code": profile.hints.fiscal_benefit_code,
+        "ibs_cbs_classification_code": profile.hints.ibs_cbs_classification_code,
+        "effective_from": _dt(profile.effective_from),
+        "effective_to": _dt(profile.effective_to),
+    }
+
+
+def _product_profile_from_input(
+    payload: FiscalProductProfileIn,
+    scope: ExecutionScope,
+    *,
+    product_id: str,
+    profile_id: str | None = None,
+    version: int = 1,
+) -> FiscalProductProfile:
+    return FiscalProductProfile(
+        profile_id=profile_id or f"fproduct-{uuid4().hex}",
+        product_id=product_id,
+        scope=scope,
+        commercial_code=payload.commercial_code,
+        description=payload.description,
+        ncm=NcmCode(payload.ncm),
+        cest=CestCode(payload.cest) if payload.cest else None,
+        commercial_unit=FiscalUnitCode(payload.commercial_unit),
+        taxable_unit=FiscalUnitCode(payload.taxable_unit),
+        origin=ProductOrigin(payload.origin),
+        gtin=Gtin(payload.gtin) if payload.gtin else Gtin("SEM GTIN"),
+        hints=TaxClassificationHints(
+            fiscal_benefit_code=payload.fiscal_benefit_code,
+            ibs_cbs_classification_code=payload.ibs_cbs_classification_code,
+        ),
+        effective_from=datetime.now(timezone.utc),
+        version=version,
+    )
+
+
+def _canonical_product_row(
+    session: Session,
+    *,
+    tenant_id: str,
+    unit_id: str,
+    product_id: str,
+) -> dict[str, str]:
+    """Never accept an external product id as evidence of tenant/unit ownership."""
+    if not product_id.isascii() or not product_id.isdecimal():
+        raise ValueError("fiscal.produto_id_invalido")
+    numeric_id = int(product_id)
+    if numeric_id < 1 or str(numeric_id) != product_id:
+        raise ValueError("fiscal.produto_id_invalido")
+    try:
+        rows = listar_produtos_legados(
+            session,
+            tenant_id=tenant_id,
+            unidade_id=unit_id,
+            produto_ids=(numeric_id,),
+        )
+    except ErroEscopoLojaLegada as exc:
+        raise FiscalProfileNotFoundError("fiscal.produto_nao_encontrado") from exc
+    if len(rows) != 1:
+        raise FiscalProfileNotFoundError("fiscal.produto_nao_encontrado")
+    mapping = rows[0]._mapping
+    return {
+        "product_id": str(mapping["id"]),
+        "name": str(mapping.get("nome") or ""),
+    }
+
+
 class FiscalCancelIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     environment: str = "homologation"
@@ -276,6 +387,221 @@ def build_admin_fiscal_router(
     operations_gateway_factory: FiscalOperationsGatewayFactory | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/v1/admin/fiscal", tags=["admin-fiscal"])
+
+
+    @router.get("/products/fiscal-catalog", response_model=None)
+    def fiscal_product_catalog(
+        request: Request,
+        environment: Annotated[str, Query()] = "homologation",
+        search: Annotated[str, Query(max_length=120)] = "",
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> dict[str, Any] | JSONResponse:
+        """Paginated product catalog with active classification status."""
+        try:
+            identidade = _identity(
+                request, auth_runtime, permission=Permissao.FISCAL_VISUALIZAR
+            )
+            env = _environment(environment)
+            with session_factory() as session:
+                try:
+                    rows = listar_produtos_legados(
+                        session,
+                        tenant_id=identidade.tenant_id,
+                        unidade_id=identidade.unidade_id,
+                    )
+                except ErroEscopoLojaLegada:
+                    return {
+                        "available": False,
+                        "environment": env.value,
+                        "total": 0,
+                        "offset": offset,
+                        "limit": limit,
+                        "items": [],
+                    }
+                now = datetime.now(timezone.utc)
+                bindings = session.scalars(
+                    select(FiscalProductBindingORM).where(
+                        *_scope_filters(FiscalProductBindingORM, identidade, env),
+                        FiscalProductBindingORM.valid_from <= now,
+                    )
+                ).all()
+                versions: dict[str, int] = {}
+                for row in bindings:
+                    valid_until = row.valid_until
+                    if valid_until is not None:
+                        if valid_until.tzinfo is None:
+                            valid_until = valid_until.replace(tzinfo=timezone.utc)
+                        if valid_until <= now:
+                            continue
+                    versions[row.product_id] = max(
+                        row.profile_version, versions.get(row.product_id, 0)
+                    )
+                term = search.strip().casefold()
+                catalog = [
+                    {
+                        "product_id": str(row._mapping["id"]),
+                        "name": str(row._mapping.get("nome") or ""),
+                        "classified": str(row._mapping["id"]) in versions,
+                        "version": versions.get(str(row._mapping["id"])),
+                    }
+                    for row in rows
+                    if not term
+                    or term in str(row._mapping["id"]).casefold()
+                    or term in str(row._mapping.get("nome") or "").casefold()
+                ]
+            return {
+                "available": True,
+                "environment": env.value,
+                "total": len(catalog),
+                "offset": offset,
+                "limit": limit,
+                "items": catalog[offset : offset + limit],
+            }
+        except Exception as exc:  # noqa: BLE001
+            return _tratar_erro(exc)
+
+    @router.get("/products/{product_id}/fiscal-profile", response_model=None)
+    def get_product_fiscal_profile(
+        product_id: str,
+        request: Request,
+        environment: Annotated[str, Query()] = "homologation",
+    ) -> dict[str, Any] | JSONResponse:
+        try:
+            identidade = _identity(
+                request, auth_runtime, permission=Permissao.FISCAL_VISUALIZAR
+            )
+            env = _environment(environment)
+            with session_factory() as session:
+                product = _canonical_product_row(
+                    session,
+                    tenant_id=identidade.tenant_id,
+                    unit_id=identidade.unidade_id,
+                    product_id=product_id,
+                )
+            scope = ExecutionScope(
+                tenant_id=identidade.tenant_id,
+                unit_id=identidade.unidade_id,
+                environment=env,
+                correlation_id=uuid4().hex,
+            )
+            try:
+                profile = FiscalProductProfileStoreSQLAlchemy(
+                    session_factory
+                ).resolve(
+                    scope=scope, product_id=product_id, issued_at=datetime.now(timezone.utc)
+                )
+            except FiscalProfileNotFoundError:
+                return {
+                    "configured": False,
+                    "product": product,
+                    "environment": env.value,
+                    "profile": None,
+                }
+            return {
+                "configured": True,
+                "product": product,
+                "environment": env.value,
+                "profile": _product_snapshot(profile),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return _tratar_erro(exc)
+
+    @router.post(
+        "/products/{product_id}/fiscal-profile",
+        response_model=None,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def register_product_fiscal_profile(
+        product_id: str,
+        request: Request,
+        payload: FiscalProductProfileIn,
+    ) -> dict[str, Any] | JSONResponse:
+        try:
+            identidade = _identity(
+                request, auth_runtime, permission=Permissao.FISCAL_CONFIGURAR
+            )
+            env = _environment(payload.environment)
+            with session_factory() as session:
+                product = _canonical_product_row(
+                    session,
+                    tenant_id=identidade.tenant_id,
+                    unit_id=identidade.unidade_id,
+                    product_id=product_id,
+                )
+            scope = ExecutionScope(
+                tenant_id=identidade.tenant_id,
+                unit_id=identidade.unidade_id,
+                environment=env,
+                correlation_id=uuid4().hex,
+            )
+            profile = _product_profile_from_input(
+                payload, scope, product_id=product_id
+            )
+            stored = FiscalProductProfileStoreSQLAlchemy(
+                session_factory
+            ).save(profile)
+            return {
+                "configured": True,
+                "product": product,
+                "environment": env.value,
+                "profile": _product_snapshot(stored),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return _tratar_erro(exc)
+
+    @router.post(
+        "/products/{product_id}/fiscal-profile/revisions",
+        response_model=None,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def revise_product_fiscal_profile(
+        product_id: str,
+        request: Request,
+        payload: FiscalProductRevisionIn,
+    ) -> dict[str, Any] | JSONResponse:
+        try:
+            identidade = _identity(
+                request, auth_runtime, permission=Permissao.FISCAL_CONFIGURAR
+            )
+            env = _environment(payload.environment)
+            with session_factory() as session:
+                product = _canonical_product_row(
+                    session,
+                    tenant_id=identidade.tenant_id,
+                    unit_id=identidade.unidade_id,
+                    product_id=product_id,
+                )
+            scope = ExecutionScope(
+                tenant_id=identidade.tenant_id,
+                unit_id=identidade.unidade_id,
+                environment=env,
+                correlation_id=uuid4().hex,
+            )
+            store = FiscalProductProfileStoreSQLAlchemy(session_factory)
+            current = store.resolve(
+                scope=scope, product_id=product_id, issued_at=datetime.now(timezone.utc)
+            )
+            if current.version != payload.expected_version:
+                raise FiscalProfileConflictError(
+                    "product fiscal profile revision is stale"
+                )
+            candidate = _product_profile_from_input(
+                payload,
+                scope,
+                product_id=product_id,
+                profile_id=current.profile_id,
+                version=current.version + 1,
+            )
+            stored = store.revise(candidate, expected_version=payload.expected_version)
+            return {
+                "configured": True,
+                "product": product,
+                "environment": env.value,
+                "profile": _product_snapshot(stored),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return _tratar_erro(exc)
 
     @router.get("/issuer-profile", response_model=None)
     def get_issuer_profile(
