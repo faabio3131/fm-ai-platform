@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,6 +16,18 @@ import {
 } from "@/features/backoffice/fiscal/services/fiscal-api";
 
 const PAGE_SIZE = 20;
+
+const ORIGIN_OPTIONS = [
+  "Nacional",
+  "Estrangeira — importação direta",
+  "Estrangeira — adquirida no mercado interno",
+  "Nacional — conteúdo importado superior a 40% e até 70%",
+  "Nacional — processo produtivo básico",
+  "Nacional — conteúdo importado até 40%",
+  "Estrangeira — importação direta sem similar nacional",
+  "Estrangeira — mercado interno sem similar nacional",
+  "Nacional — conteúdo importado superior a 70%",
+] as const;
 
 const FIELD_LABELS = [
   { key: "commercial_code", label: "Código comercial", required: true },
@@ -83,6 +95,7 @@ export function FiscalProductProfileEditor({
   const [origin, setOrigin] = useState(0);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const profileRequest = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -114,11 +127,13 @@ export function FiscalProductProfileEditor({
   async function openProduct(productId: string, productName: string): Promise<void> {
     setSelected({ id: productId, name: productName });
     setProfileResponse(null);
+    const requestId = ++profileRequest.current;
     setProfileLoading(true);
     setEditing(false);
     setMessage(null);
     try {
       const result = await getFiscalProductProfile(environment, productId);
+      if (requestId !== profileRequest.current) return;
       setProfileResponse(result);
       if (!result.configured) {
         setFields({
@@ -129,9 +144,11 @@ export function FiscalProductProfileEditor({
         setOrigin(0);
       }
     } catch (error: unknown) {
-      setMessage(errorMessage(error, "Erro ao consultar classificação fiscal."));
+      if (requestId === profileRequest.current) {
+        setMessage(errorMessage(error, "Erro ao consultar classificação fiscal."));
+      }
     } finally {
-      setProfileLoading(false);
+      if (requestId === profileRequest.current) setProfileLoading(false);
     }
   }
 
@@ -315,8 +332,8 @@ export function FiscalProductProfileEditor({
                         onChange={(event) => setOrigin(Number(event.target.value))}
                         className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
                       >
-                        {Array.from({ length: 9 }, (_, n) => (
-                          <option key={n} value={n}>{n} — {n === 0 ? "Nacional" : "Conforme tabela ICMS"}</option>
+                        {ORIGIN_OPTIONS.map((label, n) => (
+                          <option key={n} value={n}>{n} — {label}</option>
                         ))}
                       </select>
                     </label>
