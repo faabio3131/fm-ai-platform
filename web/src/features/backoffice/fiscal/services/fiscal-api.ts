@@ -277,3 +277,109 @@ export async function reviseFiscalIssuerProfile(
     { method: "POST", credentials: "include", body: JSON.stringify(payload) },
   );
 }
+
+
+export interface FiscalProductCatalogResponse {
+  available: boolean;
+  environment: FiscalEnvironment;
+  total: number;
+  offset: number;
+  limit: number;
+  items: Array<{
+    product_id: string;
+    name: string;
+    classified: boolean;
+    version: number | null;
+  }>;
+}
+
+export interface FiscalProductProfile {
+  tenant_id: string;
+  unit_id: string;
+  environment: FiscalEnvironment;
+  profile_id: string;
+  product_id: string;
+  version: number;
+  commercial_code: string;
+  description: string;
+  ncm: string;
+  cest: string | null;
+  commercial_unit: string;
+  taxable_unit: string;
+  origin: number;
+  gtin: string | null;
+  fiscal_benefit_code: string | null;
+  ibs_cbs_classification_code: string | null;
+  effective_from: string;
+  effective_to: string | null;
+}
+
+export interface FiscalProductProfileResponse {
+  configured: boolean;
+  environment: FiscalEnvironment;
+  product: {
+    product_id: string;
+    name: string;
+  };
+  profile: FiscalProductProfile | null;
+}
+
+export type RegisterFiscalProductPayload = {
+  environment: FiscalEnvironment;
+  commercial_code: string;
+  description: string;
+  ncm: string;
+  cest: string | null;
+  commercial_unit: string;
+  taxable_unit: string;
+  origin: number;
+  gtin: string | null;
+  fiscal_benefit_code: string | null;
+  ibs_cbs_classification_code: string | null;
+};
+
+export async function getFiscalProductCatalog(
+  environment: FiscalEnvironment,
+  options: { search?: string; limit?: number; offset?: number } = {},
+): Promise<FiscalProductCatalogResponse> {
+  const params = new URLSearchParams({
+    environment,
+    search: options.search ?? "",
+    limit: String(options.limit ?? 20),
+    offset: String(options.offset ?? 0),
+  });
+  return apiRequest<FiscalProductCatalogResponse>(
+    `/v1/admin/fiscal/products/fiscal-catalog?${params.toString()}`,
+    { credentials: "include" },
+  );
+}
+
+export async function getFiscalProductProfile(
+  environment: FiscalEnvironment,
+  productId: string,
+): Promise<FiscalProductProfileResponse> {
+  return apiRequest<FiscalProductProfileResponse>(
+    `/v1/admin/fiscal/products/${encodeURIComponent(productId)}/fiscal-profile?environment=${environment}`,
+    { credentials: "include" },
+  );
+}
+
+export async function registerFiscalProductProfile(
+  productId: string,
+  payload: RegisterFiscalProductPayload,
+): Promise<FiscalProductProfileResponse> {
+  return apiRequest<FiscalProductProfileResponse>(
+    `/v1/admin/fiscal/products/${encodeURIComponent(productId)}/fiscal-profile`,
+    { method: "POST", credentials: "include", body: JSON.stringify(payload) },
+  );
+}
+
+export async function reviseFiscalProductProfile(
+  productId: string,
+  payload: RegisterFiscalProductPayload & { expected_version: number },
+): Promise<FiscalProductProfileResponse> {
+  return apiRequest<FiscalProductProfileResponse>(
+    `/v1/admin/fiscal/products/${encodeURIComponent(productId)}/fiscal-profile/revisions`,
+    { method: "POST", credentials: "include", body: JSON.stringify(payload) },
+  );
+}
