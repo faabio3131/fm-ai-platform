@@ -21,12 +21,6 @@ from core.pagamentos.modelos_orm import ObrigacaoCompraFiscalORM
 from core.seguranca.erros import CredenciaisInvalidas, ErroSeguranca
 from core.seguranca.permissoes import Permissao
 from http_api.auth import AuthSessionRuntime
-from infra.fiscal.perfis_sqlalchemy import (
-    FiscalIssuerProfileStoreSQLAlchemy,
-    FiscalProfileConflictError,
-    FiscalProfileNotFoundError,
-    FiscalProfileOverlapError,
-)
 from infra.fiscal.modelos_orm import (
     FiscalArchiveORM,
     FiscalDocumentProjectionORM,
@@ -35,6 +29,12 @@ from infra.fiscal.modelos_orm import (
     FiscalManifestationORM,
     FiscalOutboxORM,
     FiscalProductBindingORM,
+)
+from infra.fiscal.perfis_sqlalchemy import (
+    FiscalIssuerProfileStoreSQLAlchemy,
+    FiscalProfileConflictError,
+    FiscalProfileNotFoundError,
+    FiscalProfileOverlapError,
 )
 from infra.integracoes.modelos_orm import ServicoExternoConfigORM
 from infra.legacy_product_scope import ErroEscopoLojaLegada, listar_produtos_legados
