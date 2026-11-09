@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { FiscalIssuerProfileEditor } from "@/features/backoffice/fiscal/components/FiscalIssuerProfileEditor";
 import {
   cancelFiscalDocument,
   type FiscalEnvironment,
@@ -158,6 +159,8 @@ export function FiscalWorkspace() {
 
       {data ? (
         <>
+          <FiscalIssuerProfileEditor key={environment} environment={environment} />
+
           <section aria-label="Resumo fiscal" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {[
               ["Documentos emitidos", data.summary.outbound_documents],
