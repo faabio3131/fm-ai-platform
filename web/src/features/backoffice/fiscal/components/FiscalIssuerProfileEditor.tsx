@@ -9,6 +9,7 @@ import {
   type FiscalIssuerResponse,
   getFiscalIssuerProfile,
   registerFiscalIssuerProfile,
+  reviseFiscalIssuerProfile,
 } from "@/features/backoffice/fiscal/services/fiscal-api";
 
 const INITIAL = {
@@ -55,6 +56,7 @@ export function FiscalIssuerProfileEditor({
   const [issuer, setIssuer] = useState<FiscalIssuerResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [fields, setFields] = useState(INITIAL);
   const [taxRegime, setTaxRegime] = useState(1);
@@ -80,6 +82,31 @@ export function FiscalIssuerProfileEditor({
     };
   }, [environment]);
 
+  function startRevision(): void {
+    const current = issuer?.profile;
+    if (!current) return;
+    setFields({
+      cnpj: current.cnpj,
+      legal_name: current.legal_name,
+      trade_name: current.trade_name ?? "",
+      primary_cnae: current.primary_cnae,
+      state_registration_number: current.state_registration_number ?? "",
+      municipal_registration: current.municipal_registration ?? "",
+      street: current.address.street,
+      number: current.address.number,
+      district: current.address.district,
+      municipality_name: current.address.municipality_name,
+      municipality_ibge_code: current.address.municipality_ibge_code,
+      state_code: current.address.state_code,
+      postal_code: current.address.postal_code,
+      complement: current.address.complement ?? "",
+    });
+    setExempt(current.state_registration_exempt);
+    setTaxRegime(current.tax_regime);
+    setMessage(null);
+    setEditing(true);
+  }
+
   function updateField(key: FieldKey, value: string): void {
     setFields((current) => ({ ...current, [key]: value }));
   }
@@ -88,7 +115,7 @@ export function FiscalIssuerProfileEditor({
     setSaving(true);
     setMessage(null);
     try {
-      const result = await registerFiscalIssuerProfile({
+      const payload = {
         environment,
         cnpj: fields.cnpj.trim(),
         legal_name: fields.legal_name.trim(),
@@ -108,9 +135,13 @@ export function FiscalIssuerProfileEditor({
           state_code: fields.state_code.trim().toUpperCase(),
           postal_code: fields.postal_code.trim(),
         },
-      });
+      };
+      const result = issuer?.profile
+        ? await reviseFiscalIssuerProfile({ ...payload, expected_version: issuer.profile.version })
+        : await registerFiscalIssuerProfile(payload);
       setIssuer(result);
-      setMessage("Emitente fiscal cadastrado nesta unidade. A emissão real exige homologação e credenciais oficiais.");
+      setEditing(false);
+      setMessage("Versão fiscal salva nesta unidade. A emissão real exige homologação e credenciais oficiais.");
     } catch (error: unknown) {
       setMessage(error instanceof Error ? error.message : "Não foi possível salvar o emitente.");
     } finally {
@@ -143,17 +174,18 @@ export function FiscalIssuerProfileEditor({
             <div><dt className="text-slate-400">Ambiente</dt><dd>{issuer.environment === "production" ? "Produção" : "Homologação"}</dd></div>
           </dl>
           <p className="text-xs text-slate-400">
-            Cadastro versionado. Para corrigir um emitente já cadastrado, é necessária uma revisão fiscal
-            controlada; o cadastro original não pode ser sobrescrito.
+            O histórico das versões anteriores é preservado. Uma revisão fiscal não herda homologação
+            nem dispensa a conferência pela contabilidade.
           </p>
+          {!editing ? <Button type="button" variant="outline" onClick={startRevision}>Revisar dados fiscais</Button> : null}
         </div>
       ) : null}
 
-      {!loading && issuer && !issuer.configured ? (
+      {!loading && issuer && (!issuer.configured || editing) ? (
         <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void save(); }}>
           <p className="text-sm text-amber-200">
-            Emitente ainda não cadastrado em {environment === "production" ? "produção" : "homologação"}.
-            Confira os dados com a contabilidade antes de salvar.
+            {editing ? "Revisão de versão fiscal: os dados anteriores continuarão no histórico." : "Emitente ainda não cadastrado neste ambiente."}
+            {" "}Confira os dados com a contabilidade antes de salvar.
           </p>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {FIELDS.map(({ key, label, placeholder }) => (
@@ -191,7 +223,10 @@ export function FiscalIssuerProfileEditor({
               Isento de inscrição estadual
             </label>
           </div>
-          <Button type="submit" disabled={saving}>{saving ? "Salvando…" : "Cadastrar emitente fiscal"}</Button>
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" disabled={saving}>{saving ? "Salvando…" : editing ? "Salvar nova versão fiscal" : "Cadastrar emitente fiscal"}</Button>
+            {editing ? <Button type="button" variant="outline" disabled={saving} onClick={() => setEditing(false)}>Cancelar revisão</Button> : null}
+          </div>
         </form>
       ) : null}
 
