@@ -346,6 +346,72 @@ class FiscalIssuerProfileStoreSQLAlchemy:
             session.flush()
         return profile
 
+    def revise(
+        self,
+        profile: FiscalProfile,
+        *,
+        expected_version: int,
+    ) -> FiscalProfile:
+        """End-date the active issuer version and atomically append a new one.
+
+        The original profile stays addressable for historical fiscal documents.
+        A revision never inherits a certificate/provider binding or homologation.
+        Concurrent writes are serialized on the scoped issuer row.
+        """
+        checked_version = _profile_version(expected_version)
+        if profile.version != checked_version + 1:
+            raise FiscalProfileConflictError("issuer fiscal revision version is invalid")
+        with self._session_factory() as session, session.begin():
+            rows = session.scalars(
+                select(FiscalIssuerProfileORM)
+                .where(
+                    FiscalIssuerProfileORM.tenant_id == profile.scope.tenant_id,
+                    FiscalIssuerProfileORM.unit_id == profile.scope.unit_id,
+                    FiscalIssuerProfileORM.environment == profile.scope.environment.value,
+                )
+                .order_by(FiscalIssuerProfileORM.profile_version.desc())
+                .with_for_update()
+            ).all()
+            if not rows:
+                raise FiscalProfileNotFoundError("issuer fiscal profile not found")
+            current = rows[0]
+            previous = json.loads(current.payload_json)
+            if (
+                current.profile_version != checked_version
+                or current.valid_until is not None
+                or previous["profile_id"] != profile.profile_id
+            ):
+                raise FiscalProfileConflictError(
+                    "issuer fiscal profile revision is stale or already superseded"
+                )
+            current_from = _utc(current.valid_from)
+            new_from = _utc(profile.effective_from)
+            if current_from is None or new_from is None or new_from <= current_from:
+                raise FiscalProfileConflictError(
+                    "issuer fiscal revision must begin after current version"
+                )
+            # The fiscal attributes of the previous version remain unchanged.
+            # Only its effective period is end-dated to preserve historical resolution.
+            previous["effective_to"] = _instant(profile.effective_from)
+            current.payload_json = _canonical_json(previous)
+            current.valid_until = new_from
+
+            session.add(
+                FiscalIssuerProfileORM(
+                    tenant_id=profile.scope.tenant_id,
+                    unit_id=profile.scope.unit_id,
+                    environment=profile.scope.environment.value,
+                    profile_version=profile.version,
+                    payload_json=_canonical_json(_issuer_payload(profile)),
+                    certificate_reference=None,
+                    provider_config_id=None,
+                    valid_from=new_from,
+                    valid_until=None,
+                )
+            )
+            session.flush()
+        return profile
+
     def resolve(
         self,
         *,
