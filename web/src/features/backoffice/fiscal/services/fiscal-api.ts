@@ -267,3 +267,13 @@ export async function registerFiscalIssuerProfile(
     { method: "POST", credentials: "include", body: JSON.stringify(payload) },
   );
 }
+
+
+export async function reviseFiscalIssuerProfile(
+  payload: RegisterFiscalIssuerPayload & { expected_version: number },
+): Promise<FiscalIssuerResponse> {
+  return apiRequest<FiscalIssuerResponse>(
+    "/v1/admin/fiscal/issuer-profile/revisions",
+    { method: "POST", credentials: "include", body: JSON.stringify(payload) },
+  );
+}
