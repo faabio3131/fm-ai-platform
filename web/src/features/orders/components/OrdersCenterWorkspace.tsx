@@ -347,7 +347,7 @@ export function OrdersCenterWorkspace() {
   if (auth.status === "authenticated" && !allowed) {
     return (
       <div className="flex min-h-full items-center justify-center bg-[#06101d] px-6 py-12">
-        <div className="w-full max-w-md rounded-3xl border border-slate-700/60 bg-[linear-gradient(145deg,#0f1e33,#081421)] p-7 text-slate-100 shadow-[0_28px_76px_-40px_rgba(0,0,0,0.88)]">
+        <div className="w-full max-w-md rounded-3xl border border-slate-700/60 bg-card p-7 text-slate-100 shadow-[0_28px_76px_-40px_rgba(0,0,0,0.88)]">
           <ShieldAlert className="size-9 text-amber-500" />
           <h1 className="mt-4 text-xl font-black text-slate-50">
             Central de Pedidos não liberada
@@ -411,7 +411,7 @@ export function OrdersCenterWorkspace() {
 
         <MarketplaceChannelPanel onOrdersChanged={refreshAll} />
 
-        <section className="rounded-3xl border border-slate-700/60 bg-[linear-gradient(145deg,rgba(15,30,51,0.98),rgba(8,20,36,0.98))] p-4 shadow-[0_22px_56px_-34px_rgba(0,0,0,0.82)] sm:p-5">
+        <section className="rounded-3xl border border-slate-700/60 bg-card p-4 shadow-[0_22px_56px_-34px_rgba(0,0,0,0.82)] sm:p-5">
           <div className="grid gap-3 lg:grid-cols-[minmax(220px,1.5fr)_minmax(160px,0.8fr)_minmax(160px,0.8fr)_auto_auto]">
             <label className="relative block">
               <Search className="pointer-events-none absolute left-3 top-3.5 size-4 text-slate-400" />
@@ -464,7 +464,7 @@ export function OrdersCenterWorkspace() {
         ) : null}
 
         <div className="grid gap-5 xl:grid-cols-[minmax(0,1.55fr)_minmax(380px,0.8fr)]">
-          <section className="overflow-hidden rounded-3xl border border-slate-700/60 bg-[linear-gradient(145deg,rgba(15,30,51,0.98),rgba(8,20,36,0.98))] shadow-[0_22px_56px_-34px_rgba(0,0,0,0.82)]">
+          <section className="overflow-hidden rounded-3xl border border-slate-700/60 bg-card shadow-[0_22px_56px_-34px_rgba(0,0,0,0.82)]">
             <div className="flex items-center justify-between gap-4 border-b border-slate-700/60 px-5 py-4">
               <div>
                 <h2 className="font-black text-slate-50">Fila unificada</h2>
@@ -523,7 +523,7 @@ export function OrdersCenterWorkspace() {
             </div>
           </section>
 
-          <aside className="rounded-3xl border border-slate-700/60 bg-[linear-gradient(145deg,rgba(15,30,51,0.98),rgba(8,20,36,0.98))] p-5 shadow-[0_22px_56px_-34px_rgba(0,0,0,0.82)] xl:sticky xl:top-4 xl:self-start">
+          <aside className="rounded-3xl border border-slate-700/60 bg-card p-5 shadow-[0_22px_56px_-34px_rgba(0,0,0,0.82)] xl:sticky xl:top-4 xl:self-start">
             {detailLoading ? (
               <div className="flex min-h-96 items-center justify-center">
                 <RefreshCw className="size-6 animate-spin text-sky-300" />

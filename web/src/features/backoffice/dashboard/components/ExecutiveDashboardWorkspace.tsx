@@ -69,7 +69,7 @@ export function ExecutiveDashboardWorkspace() {
   return (
     <main className="kordena-page-dark min-h-full p-4 text-slate-100 sm:p-5 lg:p-6">
       <div className="kordena-enter mx-auto max-w-[1500px] space-y-4">
-        <header className="relative overflow-hidden rounded-[1.5rem] border border-blue-400/15 bg-[linear-gradient(135deg,rgba(37,99,235,0.15),rgba(14,165,233,0.04)_48%,rgba(8,17,31,0.96))] p-4 shadow-[0_24px_58px_-42px_rgba(37,99,235,0.62)] sm:p-5">
+        <header className="relative overflow-hidden rounded-[1.5rem] border border-blue-400/15 bg-card p-4 shadow-[0_24px_58px_-42px_rgba(37,99,235,0.62)] sm:p-5">
           <div className="kordena-grid pointer-events-none absolute inset-0 opacity-55" />
           <div className="relative flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="max-w-3xl">

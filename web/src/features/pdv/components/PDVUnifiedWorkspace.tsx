@@ -64,7 +64,7 @@ export function PDVUnifiedWorkspace() {
   if (auth.status === "authenticated" && !allowed) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-[#06101d] px-6">
-        <div className="w-full max-w-md rounded-2xl border border-slate-700/60 bg-[linear-gradient(145deg,#0f1e33,#081421)] p-6 text-slate-100 shadow-[0_30px_80px_-38px_rgba(0,0,0,0.9)]">
+        <div className="w-full max-w-md rounded-2xl border border-slate-700/60 bg-card p-6 text-slate-100 shadow-[0_30px_80px_-38px_rgba(0,0,0,0.9)]">
           <ShieldAlert className="size-8 text-amber-500" />
           <h1 className="mt-4 text-xl font-bold">PDV não liberado para este usuário</h1>
           <p className="mt-2 text-sm text-muted-foreground">
@@ -84,7 +84,7 @@ export function PDVUnifiedWorkspace() {
   return (
     <main className="min-h-screen bg-[#06101d] p-2.5 text-slate-100 sm:p-3 lg:p-4">
       <div className="mx-auto flex min-h-[calc(100vh-1.5rem)] max-w-[1800px] flex-col gap-2.5">
-        <header className="flex min-h-14 flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-700/60 bg-[linear-gradient(145deg,rgba(15,30,51,0.97),rgba(8,20,36,0.97))] px-3.5 py-2.5 shadow-[0_18px_44px_-30px_rgba(0,0,0,0.78)]">
+        <header className="flex min-h-14 flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-700/60 bg-card px-3.5 py-2.5 shadow-[0_18px_44px_-30px_rgba(0,0,0,0.78)]">
           <div className="flex min-w-0 items-center gap-3">
             <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-slate-950 text-white">
               <Store className="size-5" />
@@ -125,7 +125,7 @@ export function PDVUnifiedWorkspace() {
         <CouvertArtisticoPanel />
 
         <div className="grid min-h-0 flex-1 gap-2.5 lg:grid-cols-[minmax(0,1fr)_370px] xl:grid-cols-[minmax(0,1fr)_410px]">
-          <div className="min-h-0 rounded-2xl border border-slate-700/60 bg-[linear-gradient(145deg,rgba(15,30,51,0.97),rgba(8,20,36,0.97))] p-2.5 shadow-[0_18px_44px_-30px_rgba(0,0,0,0.78)] sm:p-3">
+          <div className="min-h-0 rounded-2xl border border-slate-700/60 bg-card p-2.5 shadow-[0_18px_44px_-30px_rgba(0,0,0,0.78)] sm:p-3">
             <ProductCatalog products={catalog} loading={loadingCatalog} />
           </div>
           <OrderCart onCheckout={() => setCheckoutOpen(true)} />

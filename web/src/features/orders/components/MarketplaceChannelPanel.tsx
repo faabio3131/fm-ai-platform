@@ -83,7 +83,7 @@ export function MarketplaceChannelPanel({
   if (!canView) return null;
 
   return (
-    <section className="rounded-3xl border border-slate-700/60 bg-[linear-gradient(145deg,rgba(15,30,51,0.98),rgba(8,20,36,0.98))] p-4 shadow-[0_22px_56px_-34px_rgba(0,0,0,0.82)] sm:p-5">
+    <section className="rounded-3xl border border-slate-700/60 bg-card p-4 shadow-[0_22px_56px_-34px_rgba(0,0,0,0.82)] sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="flex size-10 items-center justify-center rounded-xl bg-violet-500/10 text-violet-200 ring-1 ring-violet-300/15">

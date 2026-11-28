@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { AuthSessionGuard } from "@/features/auth/components/AuthSessionGuard";
 import { CommercialAccessGuard } from "@/features/commercial/components/CommercialAccessGuard";
 import { UnifiedAppShell } from "@/features/shell/components/UnifiedAppShell";
+import { THEME_BOOT_SCRIPT } from "@/components/theme/theme-boot";
 
 import "./globals.css";
 
@@ -21,7 +22,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="pt-BR" className="dark" suppressHydrationWarning>
+    <html lang="pt-BR" className="dark" data-theme="dark" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
+      </head>
       <body>
         <AuthSessionGuard>
           <CommercialAccessGuard>

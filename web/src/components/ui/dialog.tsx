@@ -21,7 +21,7 @@ function DialogContent({ className, children, ...props }: React.ComponentProps<t
       <DialogOverlay />
       <DialogPrimitive.Content
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-hidden rounded-3xl border border-slate-600/45 bg-[linear-gradient(145deg,#0f1e33,#081421)] p-6 text-slate-100 shadow-[0_38px_100px_-38px_rgba(0,0,0,0.92)] outline-none",
+          "fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-hidden rounded-3xl border border-slate-600/45 bg-card p-6 text-slate-100 shadow-[0_38px_100px_-38px_rgba(0,0,0,0.92)] outline-none",
           className,
         )}
         {...props}

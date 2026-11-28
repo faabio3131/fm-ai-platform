@@ -12,7 +12,7 @@ function TabsList({ className, ...props }: React.ComponentProps<typeof TabsPrimi
 }
 
 function TabsTrigger({ className, ...props }: React.ComponentProps<typeof TabsPrimitive.Trigger>) {
-  return <TabsPrimitive.Trigger className={cn("inline-flex min-h-8 items-center justify-center whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-semibold outline-none transition-all focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:bg-[linear-gradient(135deg,rgba(47,124,246,0.22),rgba(14,165,233,0.14))] data-[state=active]:text-white data-[state=active]:shadow-[inset_0_0_0_1px_rgba(96,165,250,0.16)]", className)} {...props} />;
+  return <TabsPrimitive.Trigger className={cn("inline-flex min-h-8 items-center justify-center whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-semibold outline-none transition-all focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:bg-primary/15 data-[state=active]:text-white data-[state=active]:shadow-[inset_0_0_0_1px_rgba(96,165,250,0.16)]", className)} {...props} />;
 }
 
 function TabsContent({ className, ...props }: React.ComponentProps<typeof TabsPrimitive.Content>) {

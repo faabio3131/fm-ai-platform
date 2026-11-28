@@ -761,7 +761,7 @@ export function AssistenteAtendimentoWorkspace() {
         {process.env.NEXT_PUBLIC_FM_AI_ASSISTENTE_SIMULADOR_ENABLED === 'true' ? (
           <SimuladorAtendenteHomologacao />
         ) : null}
-        <section className="relative overflow-hidden rounded-[28px] border border-sky-300/[0.09] bg-[radial-gradient(circle_at_15%_10%,rgba(37,99,235,0.22),transparent_32%),linear-gradient(135deg,rgba(8,24,42,0.98),rgba(5,14,26,0.98))] p-6 shadow-[0_28px_80px_-48px_rgba(0,0,0,0.95)] lg:p-8">
+        <section className="relative overflow-hidden rounded-[28px] border border-sky-300/[0.09] bg-card p-6 shadow-[0_28px_80px_-48px_rgba(0,0,0,0.95)] lg:p-8">
           <div className="absolute right-[-80px] top-[-90px] size-72 rounded-full bg-cyan-400/[0.05] blur-3xl" />
           <div className="relative grid gap-6 xl:grid-cols-[1.3fr_0.7fr] xl:items-end">
             <div>
@@ -858,7 +858,7 @@ export function AssistenteAtendimentoWorkspace() {
               return (
                 <div
                   key={item.label}
-                  className="rounded-2xl border border-sky-300/[0.08] bg-[linear-gradient(145deg,rgba(13,31,53,0.86),rgba(7,20,35,0.9))] p-4 shadow-[inset_0_1px_rgba(255,255,255,0.025)]"
+                  className="rounded-2xl border border-sky-300/[0.08] bg-card p-4 shadow-[inset_0_1px_rgba(255,255,255,0.025)]"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div>
@@ -921,7 +921,7 @@ export function AssistenteAtendimentoWorkspace() {
               return (
                 <div
                   key={item.titulo}
-                  className="group rounded-2xl border border-sky-300/[0.08] bg-[linear-gradient(145deg,rgba(12,29,50,0.82),rgba(6,18,32,0.92))] p-4 transition hover:border-sky-300/20"
+                  className="group rounded-2xl border border-sky-300/[0.08] bg-card p-4 transition hover:border-sky-300/20"
                 >
                   <div className="flex items-start gap-3">
                     <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-sky-300/10 bg-sky-400/[0.07]">
@@ -952,7 +952,7 @@ export function AssistenteAtendimentoWorkspace() {
         </section>
 
         <section className="grid gap-5 xl:grid-cols-[1.45fr_0.55fr]">
-          <div className="rounded-[24px] border border-sky-300/[0.08] bg-[linear-gradient(145deg,rgba(10,27,47,0.9),rgba(5,16,29,0.96))] p-5">
+          <div className="rounded-[24px] border border-sky-300/[0.08] bg-card p-5">
             <div className="flex flex-col gap-4 border-b border-white/[0.06] pb-4 lg:flex-row lg:items-end lg:justify-between">
               <div>
                 <p className="text-xs font-black uppercase tracking-[0.2em] text-cyan-300">
@@ -1062,7 +1062,7 @@ export function AssistenteAtendimentoWorkspace() {
           </div>
 
           <div className="space-y-4">
-            <div className="rounded-[24px] border border-sky-300/[0.08] bg-[linear-gradient(145deg,rgba(11,29,50,0.9),rgba(5,16,29,0.96))] p-5">
+            <div className="rounded-[24px] border border-sky-300/[0.08] bg-card p-5">
               <p className="text-xs font-black uppercase tracking-[0.18em] text-slate-500">
                 Configuração administrativa
               </p>
