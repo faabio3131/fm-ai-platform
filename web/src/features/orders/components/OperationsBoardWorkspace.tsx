@@ -50,8 +50,7 @@ function elapsedLabel(seconds: number): string {
 }
 
 function shortOrder(id: string): string {
-  const clean = id.replace(/^pedido[-_]?/i, "");
-  return `#${clean.length <= 8 ? clean : clean.slice(-6)}`;
+  return `#${id.slice(0, 8)}`;
 }
 
 function elapsedSeconds(order: OrderCenterSummary, reference: Date | null): number {
@@ -224,7 +223,7 @@ export function OperationsBoardWorkspace() {
                     ].join(" ")}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-bold" title={order.pedido_id}>{shortOrder(order.pedido_id)}</span>
+                      <span className="text-sm font-bold" title={order.pedido_id}>Pedido {shortOrder(order.pedido_id)}</span>
                       <span className="flex items-center gap-1.5">
                         <ChannelChip channel={order.canal} />
                         <ArrowUpRight className="h-4 w-4 text-blue-300" aria-hidden="true" />
