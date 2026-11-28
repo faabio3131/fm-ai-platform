@@ -100,6 +100,7 @@ from migrations.delivery_channel_state_v1 import (
 )
 from migrations.delivery_policy_v1 import upgrade_delivery_policy_v1
 from migrations.delivery_route_limit_v1 import upgrade_delivery_route_limit_v1
+from migrations.stock_nfe_entries_v1 import upgrade_stock_nfe_entries_v1
 from migrations.fiscal_financial_tax_bridge_v1 import (
     upgrade_fiscal_financial_tax_bridge_v1,
 )
@@ -451,6 +452,7 @@ DEFAULT_MIGRATIONS: tuple[Migration, ...] = (
         "0071_platform_gemini_reconciliation_v1",
         upgrade_platform_gemini_reconciliation_v1,
     ),
+    Migration("0072_stock_nfe_entries_v1", upgrade_stock_nfe_entries_v1),
 )
 
 

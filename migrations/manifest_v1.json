@@ -276,6 +276,10 @@
     {
       "version": "0071_platform_gemini_reconciliation_v1",
       "sha256": "91a28fee0c4652899519517278a26126ec547d78696af3cdb667ed301e023541"
+    },
+    {
+      "version": "0072_stock_nfe_entries_v1",
+      "sha256": "dcd0783c6c020664452e3b7536b265a8a7b5ed779316915a2c4536272d4bf221"
     }
   ]
 }
