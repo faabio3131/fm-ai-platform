@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { FormEvent, useMemo, useState } from "react";
 import {
   CircleDollarSign,
@@ -450,6 +451,14 @@ export function TableDetailModal({
                 {contaSolicitada ? "Conta já solicitada" : busy ? "Solicitando..." : "Solicitar encerramento"}
               </Button>
             </div>
+            {contaSolicitada && mesa ? (
+              <Button asChild className="h-12 w-full rounded-xl bg-[#2563eb] font-black text-white hover:bg-blue-500">
+                <Link href={`/garcom?mesa=${encodeURIComponent(mesa.id)}`}>
+                  <CircleDollarSign />
+                  Fechar conta: pagamento, 10%, divisão e troco
+                </Link>
+              </Button>
+            ) : null}
           </div>
         ) : (
           <div className="py-10 text-center text-sm font-medium text-slate-500">Não foi possível carregar os detalhes desta comanda.</div>

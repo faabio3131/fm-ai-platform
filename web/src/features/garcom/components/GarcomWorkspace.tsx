@@ -11,7 +11,7 @@ import {
   Utensils,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -84,6 +84,18 @@ interface SplitDraft {
     "dinheiro" | "cartao_credito" | "cartao_debito"
   >;
   valor: string;
+  /** Somente tela: valor entregue em dinheiro para calcular o troco. */
+  recebido?: string;
+}
+
+/** Divide o total em partes iguais em centavos; a diferença fica na última parte. */
+export function splitEqually(total: string, people: number): string[] {
+  const cents = Math.round(Number(total) * 100);
+  const count = Math.max(1, Math.floor(people));
+  const base = Math.floor(cents / count);
+  return Array.from({ length: count }, (_, index) =>
+    ((index === count - 1 ? cents - base * (count - 1) : base) / 100).toFixed(2),
+  );
 }
 
 export function GarcomWorkspace() {
@@ -177,6 +189,23 @@ export function GarcomWorkspace() {
     }
     return byTable;
   }, [panel.comandas]);
+
+  // Vindo do Salão ("Fechar conta"), abre direto a mesa indicada em ?mesa=.
+  const deepLinkApplied = useRef(false);
+  useEffect(() => {
+    if (deepLinkApplied.current || panel.mesas.length === 0) return;
+    const requested = new URLSearchParams(window.location.search).get("mesa");
+    if (!requested) return;
+    const mesa = panel.mesas.find((item) => item.id === requested);
+    if (!mesa) return;
+    const timeout = window.setTimeout(() => {
+      deepLinkApplied.current = true;
+      void selectTable(mesa);
+    }, 0);
+    return () => window.clearTimeout(timeout);
+    // selectTable depende do painel já carregado; reexecutar só quando ele muda.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panel.mesas]);
 
   async function selectTable(mesa: GarcomMesa) {
     setSelectedMesa(mesa);
@@ -339,9 +368,21 @@ export function GarcomWorkspace() {
     }
   }
 
+  function divideEqually(people: number) {
+    if (!preview) return;
+    const method = splits[0]?.metodo ?? "dinheiro";
+    setSplits(
+      splitEqually(preview.total, people).map((valor) => ({
+        id: crypto.randomUUID(),
+        metodo: method,
+        valor,
+      })),
+    );
+  }
+
   function updateSplit(
     id: string,
-    field: "metodo" | "valor",
+    field: "metodo" | "valor" | "recebido",
     value: string,
   ) {
     setSplits((current) =>
@@ -356,6 +397,13 @@ export function GarcomWorkspace() {
     const firstOrder = details.pedidos[0];
     if (!firstOrder) {
       setError("A comanda não possui pedido canônico para vincular o pagamento.");
+      return;
+    }
+    const shortCash = splits.find(
+      (split) => split.metodo === "dinheiro" && split.recebido && Number(split.recebido) < Number(split.valor),
+    );
+    if (shortCash) {
+      setError("O valor recebido em dinheiro é menor que a parte da conta. Confira antes de fechar.");
       return;
     }
     const totalSplits = splits.reduce(
@@ -675,9 +723,18 @@ export function GarcomWorkspace() {
                               </div>
                             ) : (
                               <>
-                                <h4 className="font-bold">Recebimentos</h4>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <h4 className="font-bold">Recebimentos</h4>
+                                  <div className="flex items-center gap-2 text-sm" role="group" aria-label="Dividir a conta igualmente">
+                                    <span className="text-slate-400">Dividir igualmente</span>
+                                    <Button type="button" variant="outline" className="size-10 border-slate-700 p-0 text-white" aria-label="Menos uma pessoa" disabled={splits.length <= 1} onClick={() => divideEqually(splits.length - 1)}>−</Button>
+                                    <b className="min-w-16 text-center tabular-nums">{splits.length} {splits.length === 1 ? "pessoa" : "pessoas"}</b>
+                                    <Button type="button" variant="outline" className="size-10 border-slate-700 p-0 text-white" aria-label="Mais uma pessoa" disabled={splits.length >= 20} onClick={() => divideEqually(splits.length + 1)}>+</Button>
+                                  </div>
+                                </div>
                                 {splits.map((split, index) => (
-                                  <div key={split.id} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                                  <div key={split.id} className="space-y-2">
+                                  <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
                                     <select
                                       value={split.metodo}
                                       onChange={(event) => updateSplit(split.id, "metodo", event.target.value)}
@@ -704,6 +761,31 @@ export function GarcomWorkspace() {
                                     >
                                       Remover
                                     </Button>
+                                  </div>
+                                  {split.metodo === "dinheiro" ? (
+                                    <div className="grid items-center gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                                      <Input
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        inputMode="decimal"
+                                        placeholder="Valor recebido em dinheiro"
+                                        aria-label={`Valor recebido em dinheiro ${index + 1}`}
+                                        value={split.recebido ?? ""}
+                                        onChange={(event) => updateSplit(split.id, "recebido", event.target.value)}
+                                        className="h-11 border-slate-700 bg-slate-900 text-white"
+                                      />
+                                      {split.recebido ? (
+                                        Number(split.recebido) >= Number(split.valor) ? (
+                                          <p className="text-sm font-bold text-emerald-300">Troco: {brl((Number(split.recebido) - Number(split.valor)).toFixed(2))}</p>
+                                        ) : (
+                                          <p className="text-sm font-bold text-red-300">Faltam {brl((Number(split.valor) - Number(split.recebido)).toFixed(2))}</p>
+                                        )
+                                      ) : (
+                                        <p className="text-xs text-slate-400">Informe o valor entregue para calcular o troco.</p>
+                                      )}
+                                    </div>
+                                  ) : null}
                                   </div>
                                 ))}
                                 <Button
