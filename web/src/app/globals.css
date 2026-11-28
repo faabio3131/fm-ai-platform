@@ -414,3 +414,8 @@ html[data-theme="light"] .kordena-grid {
     linear-gradient(rgba(15, 23, 42, 0.05) 1px, transparent 1px),
     linear-gradient(90deg, rgba(15, 23, 42, 0.05) 1px, transparent 1px);
 }
+
+/* Textos claros escritos em hexadecimal ganham versão legível no tema claro. */
+html[data-theme="light"] .text-\[\#6ee7b7\] { color: #047857; }
+html[data-theme="light"] .text-\[\#fcd34d\] { color: #92400e; }
+html[data-theme="light"] .text-\[\#fca5a5\] { color: #b91c1c; }
