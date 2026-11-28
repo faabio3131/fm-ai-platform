@@ -192,6 +192,7 @@ export function KDSRoutingPanel({
             <Button
               type="button"
               className="h-11 bg-blue-600 text-white hover:bg-blue-500"
+              aria-label="Enviar à produção"
               onClick={() => void handleRoute()}
               disabled={busy || loading || !selectedItem || !effectiveSectorId || activeSectors.length === 0}
             >
