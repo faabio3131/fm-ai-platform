@@ -156,6 +156,7 @@ from migrations.platform_gemini_reconciliation_v1 import (
 )
 from migrations.product_active_flag_v1 import upgrade_product_active_flag_v1
 from migrations.product_unit_scope_compat_v1 import upgrade_product_unit_scope_compat_v1
+from migrations.stock_nfe_entries_v1 import upgrade_stock_nfe_entries_v1
 from migrations.unit_legacy_store_mapping_v1 import upgrade_unit_legacy_store_mapping_v1
 
 _metadata = MetaData()
@@ -451,6 +452,7 @@ DEFAULT_MIGRATIONS: tuple[Migration, ...] = (
         "0071_platform_gemini_reconciliation_v1",
         upgrade_platform_gemini_reconciliation_v1,
     ),
+    Migration("0072_stock_nfe_entries_v1", upgrade_stock_nfe_entries_v1),
 )
 
 

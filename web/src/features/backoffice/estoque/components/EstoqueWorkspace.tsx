@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 
+import { EntradaNFePanel } from "@/features/backoffice/estoque/components/EntradaNFePanel";
 import { Button } from "@/components/ui/button";
 import { useAuthStore } from "@/features/auth/store/auth-store";
 import {
@@ -293,6 +294,15 @@ export function EstoqueWorkspace() {
           ) : null}
         </section>
 
+          <EntradaNFePanel
+            insumos={itens}
+            busy={busy}
+            onBusy={setBusy}
+            onDone={async (message) => {
+              setAviso(message);
+              await carregar();
+            }}
+          />
           </>
         ) : (
           <div className="rounded-2xl border border-emerald-300/15 bg-emerald-400/[0.05] px-4 py-3 text-sm text-emerald-100">Visualização operacional ativa. Entradas, exclusões, forecasting e leitura por IA permanecem protegidos por autorização administrativa.</div>

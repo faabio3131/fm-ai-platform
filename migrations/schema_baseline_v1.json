@@ -1,7 +1,7 @@
 {
   "algorithm": "sha256:normalized-schema-signature-v1",
-  "approved_head": "5cde0653aeb2c54b33c81763a50bf481dfcf2471",
+  "approved_head": "3bcfe89660a61f142a59b05bfc14ca14f577947c",
   "dialect": "sqlite",
-  "signature_sha256": "66a23374be2a370b730a782ae932bd1eb9a54abdaaf87f822cafb9c32da53c45",
-  "table_count": 138
+  "signature_sha256": "16f83a6bbdb95266a6bd462b3bf18f64b9c0d7da2f0eaa43f79101afeb74f8f0",
+  "table_count": 139
 }

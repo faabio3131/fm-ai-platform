@@ -9,6 +9,7 @@ entre tenants/unidades quando a base crescer.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from threading import RLock
 from typing import Any, cast
 from weakref import WeakKeyDictionary
@@ -1013,3 +1014,52 @@ def recalcular_cmv_produtos_legados(
             )
 
     return len(produtos_scoped)
+
+
+def listar_fichas_por_insumos_legadas(
+    session: Session,
+    *,
+    tenant_id: str,
+    unidade_id: str,
+    insumo_ids: Sequence[int],
+) -> list[dict[str, Any]]:
+    """Fichas técnicas da loja autenticada que usam algum dos insumos informados.
+
+    Produto e insumo são filtrados pela loja derivada da tenant/unidade; nada de
+    outra unidade entra no resultado, mesmo que exista ficha cruzada no legado.
+    """
+    if not insumo_ids:
+        return []
+    loja_id = resolver_loja_id_legada(
+        session,
+        tenant_id=tenant_id,
+        unidade_id=unidade_id,
+    )
+    produtos = _refletir_tabela_scoped(session, "produtos")
+    fichas = _refletir_tabela_scoped(session, "fichas_tecnicas")
+    insumos = _refletir_tabela_scoped(session, "insumos")
+    coluna_produto = _exigir_coluna_loja(produtos, nome_tabela="produtos")
+    coluna_insumo = _exigir_coluna_loja(insumos, nome_tabela="insumos")
+    colunas = [
+        produtos.c.id.label("produto_id"),
+        produtos.c.nome.label("produto_nome"),
+        fichas.c.insumo_id.label("insumo_id"),
+        fichas.c.quantidade_utilizada.label("quantidade"),
+    ]
+    if "preco_venda" in produtos.c:
+        colunas.append(produtos.c.preco_venda.label("preco"))
+    elif "preco" in produtos.c:
+        colunas.append(produtos.c.preco.label("preco"))
+    stmt = (
+        select(*colunas)
+        .select_from(
+            fichas.join(produtos, produtos.c.id == fichas.c.produto_id).join(
+                insumos, insumos.c.id == fichas.c.insumo_id
+            )
+        )
+        .where(coluna_produto == _valor_loja_para_coluna(coluna_produto, loja_id))
+        .where(coluna_insumo == _valor_loja_para_coluna(coluna_insumo, loja_id))
+        .where(fichas.c.insumo_id.in_([int(item) for item in insumo_ids]))
+        .order_by(produtos.c.id, fichas.c.id)
+    )
+    return [dict(row._mapping) for row in session.execute(stmt).all()]

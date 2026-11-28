@@ -124,3 +124,80 @@ export function aplicarLeituraVisualEstoque(
     body: arquivo,
   });
 }
+
+export interface NFeInsumoSugerido {
+  id: string;
+  nome: string;
+  unidade_medida: string;
+  custo_unitario: number;
+}
+
+export interface NFeItemPrevia {
+  linha: number;
+  codigo: string;
+  descricao: string;
+  unidade: string;
+  quantidade: number;
+  valor_unitario: number;
+  valor_total: number;
+  insumo_sugerido: NFeInsumoSugerido | null;
+}
+
+export interface NFeImpactoFicha {
+  produto_id: string;
+  produto_nome: string;
+  preco: number;
+  cmv_atual: number;
+  cmv_novo: number;
+}
+
+export interface NFePrevia {
+  chave_acesso: string;
+  fornecedor_cnpj: string;
+  fornecedor_nome: string;
+  emitida_em: string;
+  ja_lancada: boolean;
+  itens: NFeItemPrevia[];
+  impacto_fichas: NFeImpactoFicha[];
+}
+
+export interface NFeLinhaConfirmada {
+  linha: number;
+  insumo_id: number;
+  quantidade: number;
+}
+
+export interface NFeLancamento {
+  chave_acesso: string;
+  fornecedor_nome: string;
+  insumos: Array<{
+    insumo_id: string;
+    nome: string;
+    quantidade_entrada: number;
+    saldo_novo: number;
+    custo_anterior: number;
+    custo_novo: number;
+  }>;
+  impacto_fichas: NFeImpactoFicha[];
+  itens: EstoqueInsumo[];
+}
+
+/** Lê o XML da NF-e de compra e devolve a prévia; nada é gravado. */
+export function previaEntradaNFe(xml: string): Promise<NFePrevia> {
+  return request("/v1/estoque/nfe/previa", {
+    method: "POST",
+    headers: { "Content-Type": "application/xml" },
+    body: xml,
+  });
+}
+
+/** Lança as linhas confirmadas: soma saldo e atualiza o custo pelo valor da nota. */
+export function lancarEntradaNFe(
+  xml: string,
+  linhas: NFeLinhaConfirmada[],
+): Promise<NFeLancamento> {
+  return request("/v1/estoque/nfe/entrada", {
+    method: "POST",
+    body: JSON.stringify({ xml, linhas }),
+  });
+}

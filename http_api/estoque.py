@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from datetime import date, datetime
+from decimal import Decimal
 import logging
 from pathlib import Path
 from traceback import extract_tb
@@ -17,6 +18,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from application.estoque_documentos_governados import extrair_documento_estoque
+from application.estoque_nfe import (
+    AplicacaoEntradaNFeEstoque,
+    ErroEntradaNFe,
+    LinhaConfirmada,
+)
 from application.legacy_estoque_forecasting import AplicacaoForecastingEstoqueV1
 from application.legacy_estoque_leitura_visual import AplicacaoLeituraVisualEstoqueV1
 from application.legacy_estoque_transacoes import AplicacaoLegacyEstoqueV1
@@ -66,6 +72,17 @@ class ItemLeituraLoteIn(BaseModel):
     data_validade: date | datetime | None = None
 
 
+class LinhaEntradaNFeIn(BaseModel):
+    linha: int = Field(ge=1, le=990)
+    insumo_id: int = Field(ge=1)
+    quantidade: float = Field(gt=0, le=1_000_000)
+
+
+class EntradaNFeIn(BaseModel):
+    xml: str = Field(min_length=1, max_length=10 * 1024 * 1024)
+    linhas: list[LinhaEntradaNFeIn] = Field(min_length=1, max_length=990)
+
+
 class LeituraLoteIn(BaseModel):
     itens: list[ItemLeituraLoteIn] = Field(min_length=1, max_length=500)
 
@@ -113,6 +130,7 @@ def build_estoque_router(
     aplicacao = AplicacaoLegacyEstoqueV1(session_factory)
     aplicacao_forecasting = AplicacaoForecastingEstoqueV1()
     aplicacao_leitura_visual = AplicacaoLeituraVisualEstoqueV1(aplicacao)
+    aplicacao_nfe = AplicacaoEntradaNFeEstoque(session_factory)
 
     def _identidade(request: Request) -> tuple[IdentidadeUsuario, str]:
         with session_factory() as session:
@@ -313,6 +331,59 @@ def build_estoque_router(
                 status_code=status.HTTP_200_OK,
                 content={"mensagem": resultado},
             )
+        except Exception as exc:  # noqa: BLE001 - fronteira HTTP fail-closed
+            return _tratar_erro(exc)
+
+    @router.post("/nfe/previa")
+    async def previa_entrada_nfe(request: Request) -> JSONResponse:
+        """Lê o XML da NF-e de compra e sugere insumos; não grava nada."""
+        try:
+            contexto = _contexto(
+                request,
+                permissao=Permissao.ESTOQUE_AJUSTAR,
+                exigir_step_up=False,
+            )
+            content_type = request.headers.get("content-type", "").partition(";")[0].strip().casefold()
+            if content_type not in {"application/xml", "text/xml"}:
+                return _erro(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "estoque.nfe_tipo_invalido")
+            arquivo = await request.body()
+            if not arquivo:
+                return _erro(status.HTTP_400_BAD_REQUEST, "estoque.nfe_arquivo_obrigatorio")
+            if len(arquivo) > 10 * 1024 * 1024:
+                return _erro(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "estoque.arquivo_excede_limite")
+            return JSONResponse(status_code=status.HTTP_200_OK, content=aplicacao_nfe.previa(contexto, arquivo))
+        except ErroEntradaNFe as exc:
+            return _erro(exc.http_status, exc.codigo)
+        except Exception as exc:  # noqa: BLE001 - fronteira HTTP fail-closed
+            return _tratar_erro(exc)
+
+    @router.post("/nfe/entrada")
+    def lancar_entrada_nfe(payload: EntradaNFeIn, request: Request) -> JSONResponse:
+        """Aplica as linhas confirmadas: soma saldo e atualiza custo pela nota."""
+        try:
+            contexto = _contexto(
+                request,
+                permissao=Permissao.ESTOQUE_AJUSTAR,
+                exigir_step_up=True,
+            )
+            resultado = aplicacao_nfe.lancar(
+                contexto,
+                payload.xml.encode("utf-8"),
+                tuple(
+                    LinhaConfirmada(
+                        linha=linha.linha,
+                        insumo_id=linha.insumo_id,
+                        quantidade=Decimal(str(linha.quantidade)),
+                    )
+                    for linha in payload.linhas
+                ),
+            )
+            return JSONResponse(
+                status_code=status.HTTP_200_OK,
+                content={**resultado, "itens": _listar(contexto)},
+            )
+        except ErroEntradaNFe as exc:
+            return _erro(exc.http_status, exc.codigo)
         except Exception as exc:  # noqa: BLE001 - fronteira HTTP fail-closed
             return _tratar_erro(exc)
 
