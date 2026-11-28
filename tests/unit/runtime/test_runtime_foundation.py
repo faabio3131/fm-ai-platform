@@ -97,6 +97,7 @@ _EXPECTED_MIGRATIONS = (
     "0070_ai_franchise_budget_v1",
     "0071_platform_gemini_reconciliation_v1",
     "0072_stock_nfe_entries_v1",
+    "0073_cash_shift_v1",
 )
 
 
@@ -288,6 +289,7 @@ def test_password_recovery_history_accepts_google_then_billing_migrations(
         "0070_ai_franchise_budget_v1",
         "0071_platform_gemini_reconciliation_v1",
         "0072_stock_nfe_entries_v1",
+        "0073_cash_shift_v1",
     )
 
     assert run_migrations(engine) == (
@@ -298,6 +300,7 @@ def test_password_recovery_history_accepts_google_then_billing_migrations(
         "0070_ai_franchise_budget_v1",
         "0071_platform_gemini_reconciliation_v1",
         "0072_stock_nfe_entries_v1",
+        "0073_cash_shift_v1",
     )
     assert pending_versions(engine) == ()
 

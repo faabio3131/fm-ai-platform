@@ -67,6 +67,7 @@ from migrations.assistente_channel_runtime_v1 import (
 )
 from migrations.campaign_organic_media_v1 import upgrade_campaign_organic_media_v1
 from migrations.cardapio_publico_identity_v1 import upgrade_cardapio_publico_identity_v1
+from migrations.cash_shift_v1 import upgrade_cash_shift_v1
 from migrations.client_payment_identity_v1 import upgrade_client_payment_identity_v1
 from migrations.commercial_billing_config_v1 import upgrade_commercial_billing_config_v1
 from migrations.commercial_billing_events_v1 import upgrade_commercial_billing_events_v1
@@ -453,6 +454,7 @@ DEFAULT_MIGRATIONS: tuple[Migration, ...] = (
         upgrade_platform_gemini_reconciliation_v1,
     ),
     Migration("0072_stock_nfe_entries_v1", upgrade_stock_nfe_entries_v1),
+    Migration("0073_cash_shift_v1", upgrade_cash_shift_v1),
 )
 
 

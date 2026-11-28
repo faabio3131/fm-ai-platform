@@ -295,6 +295,9 @@ def test_wp018_dashboard_reconhece_somente_venda_canonica_cmv_uma_vez_e_isola_es
     assert consolidado.financeiro.quantidade_vendas == 2
     assert consolidado.financeiro.cmv_estimado_atual == Decimal(20)
     assert consolidado.financeiro.margem_estimada_atual == Decimal(60)
+    # Vendas por canal seguem a mesma venda canônica reconhecida e o escopo.
+    assert matriz.financeiro.vendas_por_canal == (("pdv", 1, Decimal(50)),)
+    assert consolidado.financeiro.vendas_por_canal == (("pdv", 2, Decimal(80)),)
 
     vazio = app.painel_executivo(
         contexto=ctx,

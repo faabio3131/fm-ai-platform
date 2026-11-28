@@ -11,6 +11,7 @@ export interface FinanceiroExecutivo {
   cmv_estimado_atual: string | null;
   margem_estimada_atual: string | null;
   cobertura_cmv_itens_pct: string;
+  vendas_por_canal?: { canal: string; quantidade: number; valor: string }[];
 }
 
 export interface OperacaoExecutiva {

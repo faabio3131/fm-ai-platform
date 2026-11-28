@@ -82,3 +82,17 @@ export async function transcreverGerenteIA(audio: Blob): Promise<string> {
   }
   return texto;
 }
+
+export interface GerenteIAMetricas {
+  dias: number;
+  propostas: number;
+  executadas: number;
+  pendentes: number;
+  nao_aproveitadas: number;
+  taxa_aprovacao: number | null;
+  por_acao: { acao: string; propostas: number; executadas: number }[];
+}
+
+export function obterMetricasGerenteIA(dias = 30): Promise<GerenteIAMetricas> {
+  return request<GerenteIAMetricas>(`/v1/gerente-ia/metricas?dias=${dias}`, { method: "GET" });
+}

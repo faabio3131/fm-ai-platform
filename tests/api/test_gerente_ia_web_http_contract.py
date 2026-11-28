@@ -217,3 +217,62 @@ def test_conflito_de_fingerprint_retorna_409(monkeypatch) -> None:
         json={"preview_id": "p", "fingerprint": "f", "idempotency_key": "i"},
     )
     assert response.status_code == 409
+
+
+def test_metricas_contam_propostas_e_aprovacoes_somente_da_unidade(monkeypatch) -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from infra.gerente_ia.modelos_orm import CoreRuntimeBase, PreviewGerenteIAORM
+
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    CoreRuntimeBase.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    agora = datetime.now(timezone.utc)
+
+    def preview(ident: str, status: str, *, unidade: str = "unidade-sessao",
+                dias: int = 1, expira_min: int = 10, tool: str = "sugerir_compra") -> PreviewGerenteIAORM:
+        criado = agora - timedelta(days=dias)
+        return PreviewGerenteIAORM(
+            preview_id=ident, tenant_id="tenant-sessao", unidade_id=unidade, tool=tool,
+            recurso_id="r", argumentos={}, impacto_tipo="x", impacto_campos={}, motivo="m",
+            criado_por="u", criado_em=criado, expira_em=agora + timedelta(minutes=expira_min),
+            fingerprint="f", status=status, versao=1,
+        )
+
+    with factory() as session:
+        session.add_all([
+            preview("p1", "executado"),
+            preview("p2", "executado", tool="preparar_campanha"),
+            preview("p3", "pendente"),
+            preview("p4", "pendente", expira_min=-5),
+            preview("p5", "cancelado"),
+            preview("p6", "executado", dias=45),
+            preview("p7", "executado", unidade="outra-unidade"),
+        ])
+        session.commit()
+
+    monkeypatch.setattr(modulo, "AplicacaoGerenteIAWebV1", lambda *args, **kwargs: AppFake())
+    app = FastAPI()
+    app.include_router(modulo.build_gerente_ia_web_router(
+        session_factory=factory,
+        auth_runtime=AuthFake(IdentidadeFake(frozenset({Permissao.GERENTE_IA_CONSULTAR}))),  # type: ignore[arg-type]
+    ))
+    client = TestClient(app)
+    corpo = client.get("/v1/gerente-ia/metricas").json()
+    assert corpo["propostas"] == 5
+    assert corpo["executadas"] == 2
+    assert corpo["pendentes"] == 1
+    assert corpo["nao_aproveitadas"] == 2
+    assert corpo["taxa_aprovacao"] == 0.5
+    assert corpo["por_acao"][0] == {"acao": "sugerir_compra", "propostas": 4, "executadas": 1}
+
+    sem_permissao = FastAPI()
+    sem_permissao.include_router(modulo.build_gerente_ia_web_router(
+        session_factory=factory,
+        auth_runtime=AuthFake(IdentidadeFake(frozenset())),  # type: ignore[arg-type]
+    ))
+    assert TestClient(sem_permissao).get("/v1/gerente-ia/metricas").status_code == 403
