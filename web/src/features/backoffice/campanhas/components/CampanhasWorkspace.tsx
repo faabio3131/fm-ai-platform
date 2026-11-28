@@ -250,7 +250,7 @@ export function CampanhasWorkspace() {
   return (
     <main className="kordena-page min-h-full px-4 py-4 text-slate-100 sm:px-5 lg:px-6">
       <div className="kordena-enter mx-auto w-full max-w-[1500px] space-y-4">
-        <header className="relative overflow-hidden rounded-[1.5rem] border border-violet-400/15 bg-[linear-gradient(145deg,rgba(15,30,51,0.98),rgba(8,20,36,0.98))] p-4 shadow-[0_24px_60px_-40px_rgba(0,0,0,0.88)] sm:p-5">
+        <header className="relative overflow-hidden rounded-[1.5rem] border border-violet-400/15 bg-card p-4 shadow-[0_24px_60px_-40px_rgba(0,0,0,0.88)] sm:p-5">
           <div className="pointer-events-none absolute -right-20 -top-24 size-64 rounded-full bg-violet-500/10 blur-3xl" />
           <div className="relative flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div>

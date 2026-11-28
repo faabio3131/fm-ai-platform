@@ -26,6 +26,7 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 
 import { KordenaBrainMark } from "@/components/brand/KordenaBrainMark";
 import { KordenaBrand } from "@/components/brand/KordenaBrand";
+import { ThemeToggle } from "@/components/theme/ThemeToggle";
 import { AtendimentoSidecar } from "@/features/backoffice/assistente-atendimento/components/AtendimentoSidecar";
 import { WhatsAppChannelMark } from "@/features/backoffice/assistente-atendimento/components/WhatsAppChannelMark";
 import { Button } from "@/components/ui/button";
@@ -98,15 +99,15 @@ function NavigationLink({
       className={[
         "group relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition-all duration-200",
         active
-          ? "bg-gradient-to-r from-blue-600 to-sky-500 text-white shadow-[0_14px_28px_-18px_rgba(37,99,235,0.9)]"
-          : "text-slate-300 hover:bg-white/[0.06] hover:text-white",
+          ? "bg-[var(--nav-active-bg)] text-[var(--nav-active-fg)]"
+          : "text-slate-400 hover:bg-white/[0.06] hover:text-white",
         compact ? "shrink-0" : "w-full",
       ].join(" ")}
     >
       <span
         className={[
           "flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors",
-          active ? "bg-white/12" : "bg-white/[0.045] group-hover:bg-white/[0.08]",
+          active ? "bg-[var(--nav-active-bg)] text-[var(--nav-active-icon)]" : "bg-white/[0.045] group-hover:bg-white/[0.08]",
         ].join(" ")}
       >
         {module.id === "gerente-ia" ? (
@@ -119,7 +120,7 @@ function NavigationLink({
       </span>
       <span className="truncate">{module.label}</span>
       {active && !compact ? (
-        <span className="ml-auto size-1.5 rounded-full bg-white shadow-[0_0_14px_rgba(255,255,255,0.9)]" />
+        <span className="ml-auto size-1.5 rounded-full bg-[var(--primary)]" />
       ) : null}
     </Link>
   );
@@ -196,8 +197,8 @@ export function UnifiedAppShell({ children }: { children: ReactNode }) {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#050d18] text-slate-100">
-      <header className="sticky top-0 z-40 border-b border-sky-300/[0.08] bg-[#050d18]/94 px-4 py-3 shadow-[0_18px_42px_-34px_rgba(0,0,0,0.9)] backdrop-blur-2xl lg:px-6">
+    <div className="flex min-h-screen flex-col bg-background text-slate-100">
+      <header className="sticky top-0 z-40 border-b border-[var(--shell-border)] bg-[var(--shell-header)] px-4 py-3 backdrop-blur-2xl lg:px-6">
         <div className="mx-auto flex max-w-[1920px] items-center justify-between gap-4">
           <Link href="/" aria-label="Kordena — O cérebro da sua operação">
             <KordenaBrand compact />
@@ -238,6 +239,8 @@ export function UnifiedAppShell({ children }: { children: ReactNode }) {
               Sessão segura
             </div>
 
+            <ThemeToggle compact className="lg:hidden" />
+
             <Button
               type="button"
               variant="ghost"
@@ -259,7 +262,7 @@ export function UnifiedAppShell({ children }: { children: ReactNode }) {
       </header>
 
       <div className="mx-auto flex min-h-0 w-full max-w-[1920px] flex-1">
-        <aside className="sticky top-[73px] hidden h-[calc(100vh-73px)] w-72 shrink-0 flex-col border-r border-sky-300/[0.07] bg-[linear-gradient(180deg,#050d18_0%,#09172a_48%,#050d18_100%)] p-4 shadow-[18px_0_50px_-42px_rgba(0,0,0,0.95)] lg:flex">
+        <aside className="sticky top-[73px] hidden h-[calc(100vh-73px)] w-72 shrink-0 flex-col border-r border-[var(--shell-border)] bg-[var(--shell-surface)] p-4 lg:flex">
           <nav className="min-h-0 flex-1 space-y-6 overflow-y-auto pr-1 [scrollbar-gutter:stable]" aria-label="Navegação principal">
             <div className="space-y-1">
               <Link
@@ -268,13 +271,13 @@ export function UnifiedAppShell({ children }: { children: ReactNode }) {
                 className={[
                   "group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition-all duration-200",
                   pathname === "/"
-                    ? "bg-gradient-to-r from-blue-600 to-sky-500 text-white shadow-[0_14px_28px_-18px_rgba(37,99,235,0.9)]"
-                    : "text-slate-300 hover:bg-white/[0.06] hover:text-white",
+                    ? "bg-[var(--nav-active-bg)] text-[var(--nav-active-fg)]"
+                    : "text-slate-400 hover:bg-white/[0.06] hover:text-white",
                 ].join(" ")}
               >
                 <span className={[
                   "flex size-8 items-center justify-center rounded-lg",
-                  pathname === "/" ? "bg-white/12" : "bg-white/[0.045] group-hover:bg-white/[0.08]",
+                  pathname === "/" ? "bg-[var(--nav-active-bg)] text-[var(--nav-active-icon)]" : "bg-white/[0.045] group-hover:bg-white/[0.08]",
                 ].join(" ")}>
                   <CircleGauge className="size-4" />
                 </span>
@@ -322,21 +325,22 @@ export function UnifiedAppShell({ children }: { children: ReactNode }) {
             ) : null}
           </nav>
 
-          <div className="mt-3 shrink-0 space-y-3 border-t border-sky-300/[0.07] pt-3">
-            <div className="rounded-2xl border border-sky-300/[0.08] bg-[linear-gradient(145deg,rgba(17,34,59,0.58),rgba(8,20,36,0.7))] p-3.5 shadow-[inset_0_1px_rgba(255,255,255,0.025)]">
+          <div className="mt-3 shrink-0 space-y-3 border-t border-[var(--shell-border)] pt-3">
+            <ThemeToggle />
+            <div className="rounded-2xl border border-[var(--shell-border)] bg-card p-3.5">
               <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-slate-500">Unidade operacional</p>
               <p className="mt-1.5 truncate text-xs font-semibold text-slate-300">{unitTitle(activeUnit)}</p>
             </div>
           </div>
         </aside>
 
-        <div className="flex min-w-0 flex-1 flex-col bg-[#06101d]">
-          <nav className="flex gap-2 overflow-x-auto border-b border-sky-300/[0.08] bg-[#071321]/94 px-3 py-2.5 shadow-[0_16px_34px_-28px_rgba(0,0,0,0.9)] backdrop-blur-xl lg:hidden" aria-label="Navegação móvel">
+        <div className="flex min-w-0 flex-1 flex-col bg-background">
+          <nav className="flex gap-2 overflow-x-auto border-b border-[var(--shell-border)] bg-[var(--shell-header)] px-3 py-2.5 backdrop-blur-xl lg:hidden" aria-label="Navegação móvel">
             <Link
               href="/"
               className={[
                 "flex shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-sm font-semibold",
-                pathname === "/" ? "bg-[linear-gradient(135deg,#2f7cf6,#0ea5e9)] text-white" : "border border-slate-700/60 bg-slate-900/72 text-slate-300",
+                pathname === "/" ? "bg-[var(--nav-active-bg)] text-[var(--nav-active-fg)]" : "border border-slate-700/60 bg-slate-900/72 text-slate-300",
               ].join(" ")}
             >
               <CircleGauge className="size-4" />
@@ -346,7 +350,7 @@ export function UnifiedAppShell({ children }: { children: ReactNode }) {
               <NavigationLink key={module.id} module={module} pathname={pathname} compact />
             ))}
           </nav>
-          <main className="min-h-0 min-w-0 flex-1 overflow-auto bg-[#06101d] text-slate-100">
+          <main className="min-h-0 min-w-0 flex-1 overflow-auto bg-background text-slate-100">
             {children}
           </main>
         </div>

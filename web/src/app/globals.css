@@ -35,49 +35,61 @@
   color-scheme: dark;
   --radius: 0.95rem;
 
-  --background: #06101d;
+  --background: #070b14;
   --foreground: #f5f9ff;
-  --card: #0d1a2e;
+  --card: #0d1322;
   --card-foreground: #f5f9ff;
-  --popover: #0c182a;
+  --popover: #0d1322;
   --popover-foreground: #f5f9ff;
 
-  --primary: #2f7cf6;
+  --primary: #2563eb;
   --primary-foreground: #ffffff;
-  --secondary: #13233c;
+  --secondary: #131b2e;
   --secondary-foreground: #e7eef9;
-  --muted: #0e1d32;
-  --muted-foreground: #91a4bc;
+  --muted: #131b2e;
+  --muted-foreground: #94a3b8;
   --accent: #0ea5e9;
   --accent-foreground: #ffffff;
   --destructive: #ef4444;
 
-  --border: #223451;
-  --input: #2b4161;
-  --ring: #58b9ff;
+  --border: #1e293b;
+  --input: #263449;
+  --ring: #3b82f6;
 
-  --success: #16c784;
-  --warning: #f5a623;
+  --success: #10b981;
+  --warning: #f59e0b;
   --critical: #ef4444;
 
-  --kordena-obsidian: #040b14;
-  --kordena-midnight: #06101d;
-  --kordena-navy: #0a1729;
-  --kordena-surface: #0d1a2e;
-  --kordena-surface-raised: #11223b;
-  --kordena-cobalt: #2f7cf6;
+  --kordena-obsidian: #05080f;
+  --kordena-midnight: #070b14;
+  --kordena-navy: #0a101c;
+  --kordena-surface: #0d1322;
+  --kordena-surface-raised: #131b2e;
+  --kordena-cobalt: #2563eb;
   --kordena-sky: #38bdf8;
   --kordena-cyan: #22d3ee;
-  --kordena-emerald: #16c784;
-  --kordena-amber: #f5a623;
+  --kordena-emerald: #10b981;
+  --kordena-amber: #f59e0b;
 
-  --shell-bg: #06101d;
-  --shell-surface: #0a1729;
-  --shell-border: rgba(148, 163, 184, 0.14);
+  --shell-bg: #070b14;
+  --shell-surface: #0a101c;
+  --shell-border: #1e293b;
+  --shell-header: rgba(7, 11, 20, 0.94);
+  --nav-active-bg: rgba(37, 99, 235, 0.16);
+  --nav-active-fg: #ffffff;
+  --nav-active-icon: #93b4ff;
+
+  /* Cores por canal (protótipo aprovado em 28/11/2026) */
+  --channel-salao: #3b82f6;
+  --channel-balcao: #8b5cf6;
+  --channel-delivery-proprio: #0284c7;
+  --channel-whatsapp: #10b981;
+  --channel-ifood: #dc2626;
+  --channel-99food: #d97706;
 
   --shadow-soft: 0 20px 48px -30px rgba(0, 0, 0, 0.72);
   --shadow-lift: 0 28px 72px -34px rgba(0, 0, 0, 0.82);
-  --shadow-cobalt: 0 24px 58px -34px rgba(47, 124, 246, 0.62);
+  --shadow-cobalt: 0 24px 58px -34px rgba(37, 99, 235, 0.62);
 }
 
 .dark {
@@ -98,10 +110,7 @@ html {
 body {
   min-height: 100vh;
   margin: 0;
-  background:
-    radial-gradient(circle at 12% -8%, rgba(47, 124, 246, 0.16), transparent 30rem),
-    radial-gradient(circle at 88% 4%, rgba(34, 211, 238, 0.08), transparent 28rem),
-    linear-gradient(180deg, #07111f 0%, #06101d 48%, #040b14 100%);
+  background: var(--background);
   color: var(--foreground);
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-feature-settings: "tnum" 1, "cv11" 1;
@@ -147,49 +156,41 @@ select {
 .kordena-page,
 .kordena-page-dark {
   min-height: 100%;
-  background:
-    radial-gradient(circle at 8% 0%, rgba(47, 124, 246, 0.10), transparent 26rem),
-    radial-gradient(circle at 94% 14%, rgba(34, 211, 238, 0.055), transparent 24rem),
-    linear-gradient(180deg, #07111f 0%, #06101d 100%);
-  color: #f5f9ff;
+  background: var(--background);
+  color: var(--foreground);
 }
 
 .kordena-glass {
-  border: 1px solid rgba(148, 163, 184, 0.13);
-  background:
-    linear-gradient(145deg, rgba(17, 34, 59, 0.82), rgba(7, 18, 32, 0.78));
-  box-shadow: 0 26px 74px -40px rgba(0, 0, 0, 0.86);
-  backdrop-filter: blur(18px);
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--shadow-soft);
 }
 
 .kordena-panel,
 .kordena-panel-dark,
 .kordena-surface {
-  border: 1px solid rgba(148, 163, 184, 0.13);
-  background:
-    linear-gradient(145deg, rgba(15, 30, 51, 0.96), rgba(8, 20, 36, 0.96));
-  color: #f5f9ff;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
   box-shadow: var(--shadow-soft);
-  backdrop-filter: blur(16px);
 }
 
 .kordena-surface-raised {
-  border: 1px solid rgba(96, 165, 250, 0.16);
-  background:
-    linear-gradient(145deg, rgba(17, 38, 67, 0.98), rgba(9, 23, 42, 0.98));
+  border: 1px solid var(--border);
+  background: var(--secondary);
   box-shadow:
     0 24px 64px -38px rgba(0, 0, 0, 0.88),
     0 0 0 1px rgba(47, 124, 246, 0.035) inset;
 }
 
 .kordena-section-title {
-  color: #f8fbff;
+  color: var(--foreground);
   font-weight: 800;
   letter-spacing: -0.025em;
 }
 
 .kordena-section-copy {
-  color: #91a4bc;
+  color: var(--muted-foreground);
 }
 
 .kordena-grid {
@@ -267,4 +268,149 @@ select {
 *::-webkit-scrollbar-thumb:hover {
   background: rgba(125, 150, 182, 0.64);
   background-clip: padding-box;
+}
+
+/* ------------------------------------------------------------------
+   Tema claro (balcão e cozinha) — aprovado no protótipo de 28/11/2026.
+   As telas usam utilitários slate/white herdados do tema escuro; no tema
+   claro a escala é invertida por variáveis, sem tocar em cada componente.
+   ------------------------------------------------------------------ */
+html[data-theme="light"] {
+  color-scheme: light;
+
+  --background: #f4f6fa;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --secondary: #eef2f8;
+  --secondary-foreground: #0f172a;
+  --muted: #eef2f8;
+  --muted-foreground: #475569;
+  --accent: #0284c7;
+  --border: #cbd5e1;
+  --input: #cbd5e1;
+  --ring: #2563eb;
+  --success: #047857;
+  --warning: #b45309;
+  --critical: #b91c1c;
+
+  --kordena-surface: #ffffff;
+  --kordena-surface-raised: #eef2f8;
+  --shell-bg: #f4f6fa;
+  --shell-surface: #ffffff;
+  --shell-border: #cbd5e1;
+  --shell-header: rgba(255, 255, 255, 0.94);
+  --nav-active-bg: #dbe7fe;
+  --nav-active-fg: #0f172a;
+  --nav-active-icon: #1d4ed8;
+  --shadow-soft: 0 10px 30px -22px rgba(15, 23, 42, 0.35);
+  --shadow-lift: 0 18px 40px -26px rgba(15, 23, 42, 0.4);
+
+  --color-white: #0f172a;
+  --color-slate-50: #0b1220;
+  --color-slate-100: #0f172a;
+  --color-slate-200: #1e293b;
+  --color-slate-300: #334155;
+  --color-slate-400: #475569;
+  --color-slate-500: #64748b;
+  --color-slate-600: #94a3b8;
+  --color-slate-700: #cbd5e1;
+  --color-slate-800: #e2e8f0;
+  --color-slate-900: #eef2f8;
+  --color-slate-950: #ffffff;
+
+  --color-sky-100: #0c4a6e;
+  --color-sky-200: #075985;
+  --color-sky-300: #0369a1;
+  --color-blue-100: #1e3a8a;
+  --color-blue-200: #1e40af;
+  --color-blue-300: #1d4ed8;
+  --color-cyan-300: #0e7490;
+  --color-emerald-100: #064e3b;
+  --color-emerald-200: #065f46;
+  --color-emerald-300: #047857;
+  --color-amber-100: #78350f;
+  --color-amber-200: #92400e;
+  --color-amber-300: #b45309;
+  --color-red-100: #7f1d1d;
+  --color-red-200: #991b1b;
+  --color-red-300: #b91c1c;
+  --color-rose-100: #881337;
+  --color-rose-200: #9f1239;
+  --color-rose-300: #be123c;
+  --color-violet-100: #4c1d95;
+  --color-violet-200: #5b21b6;
+  --color-violet-300: #6d28d9;
+}
+
+html[data-theme="light"] body {
+  background: var(--background);
+}
+
+html[data-theme="light"] input,
+html[data-theme="light"] textarea,
+html[data-theme="light"] select {
+  color-scheme: light;
+}
+
+html[data-theme="light"] ::selection {
+  background: rgba(37, 99, 235, 0.18);
+  color: #0f172a;
+}
+
+/* Fundo sólido colorido mantém texto claro e contraste original. */
+html[data-theme="light"]
+  :is(
+    .bg-primary,
+    .bg-blue-500,
+    .bg-blue-600,
+    .bg-sky-500,
+    .bg-sky-600,
+    .bg-red-500,
+    .bg-\[\#2563eb\],
+    .bg-\[\#10b981\],
+    .bg-\[\#ef4444\],
+    .from-blue-500,
+    .from-blue-600
+  ) {
+  --color-white: #ffffff;
+  --color-slate-50: #f8fafc;
+  --color-slate-100: #f1f5f9;
+}
+
+html[data-theme="light"]
+  :is(
+    .bg-emerald-400,
+    .bg-sky-400,
+    .bg-amber-400,
+    .bg-amber-500,
+    .bg-red-400,
+    .bg-violet-400,
+    .bg-\[\#f59e0b\]
+  ) {
+  --color-slate-950: #020617;
+  --color-slate-900: #0f172a;
+}
+
+/* Superfícies escuras escritas em hexadecimal nas telas. */
+html[data-theme="light"] :is(.bg-\[\#050d18\], .bg-\[\#06101d\], .bg-\[\#071321\], .bg-\[\#08111f\]) {
+  background-color: var(--background);
+}
+
+html[data-theme="light"] :is(.bg-\[\#0f172a\], .bg-\[\#0a1b2d\], .bg-\[\#102235\], .bg-\[\#172d43\], .bg-\[\#1b3751\]) {
+  background-color: var(--card);
+}
+
+html[data-theme="light"] .bg-\[\#1e293b\] {
+  background-color: var(--secondary);
+}
+
+html[data-theme="light"] .kordena-grid {
+  background-image:
+    linear-gradient(rgba(15, 23, 42, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(15, 23, 42, 0.05) 1px, transparent 1px);
 }

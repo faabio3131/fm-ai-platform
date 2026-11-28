@@ -108,7 +108,7 @@ export function CardapioPublicoWorkspace({ publicId, slug }: { publicId: string;
   return (
     <main className="kordena-page-dark min-h-screen px-4 py-8 text-white sm:px-6 sm:py-10">
       <div className="kordena-enter mx-auto max-w-6xl">
-        <header className="relative mb-7 overflow-hidden rounded-[2rem] border border-emerald-400/15 bg-[linear-gradient(135deg,rgba(16,185,129,0.12),rgba(14,165,233,0.06)_50%,rgba(8,17,31,0.96))] p-6 shadow-[0_30px_80px_-44px_rgba(16,185,129,0.45)] sm:p-8">
+        <header className="relative mb-7 overflow-hidden rounded-[2rem] border border-emerald-400/15 bg-card p-6 shadow-[0_30px_80px_-44px_rgba(16,185,129,0.45)] sm:p-8">
           <div className="kordena-grid pointer-events-none absolute inset-0 opacity-50" />
           <div className="relative flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
             <div>

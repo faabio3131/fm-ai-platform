@@ -134,7 +134,7 @@ export function AtendimentoSidecar({
 
       {open ? (
         <aside
-          className="fixed bottom-0 right-0 top-[73px] z-[56] flex w-[min(430px,calc(100vw-0.75rem))] flex-col border-l border-sky-300/[0.1] bg-[linear-gradient(180deg,rgba(5,16,29,0.985),rgba(6,22,38,0.99))] shadow-[-28px_0_70px_-38px_rgba(0,0,0,0.98)] backdrop-blur-2xl max-sm:top-0 max-sm:w-full"
+          className="fixed bottom-0 right-0 top-[73px] z-[56] flex w-[min(430px,calc(100vw-0.75rem))] flex-col border-l border-sky-300/[0.1] bg-card shadow-[-28px_0_70px_-38px_rgba(0,0,0,0.98)] backdrop-blur-2xl max-sm:top-0 max-sm:w-full"
           aria-label="Acompanhamento lateral da Central de Atendimento IA"
         >
           <div className="border-b border-white/[0.07] p-4">
@@ -289,7 +289,7 @@ export function AtendimentoSidecar({
             <Link
               href="/atendimento-ia"
               onClick={() => setOpen(false)}
-              className="flex h-10 items-center justify-center rounded-xl bg-[linear-gradient(135deg,#2563eb,#0ea5e9)] text-xs font-black text-white shadow-[0_12px_28px_-18px_rgba(14,165,233,0.95)] transition hover:brightness-110"
+              className="flex h-10 items-center justify-center rounded-xl bg-primary text-xs font-black text-white shadow-[0_12px_28px_-18px_rgba(14,165,233,0.95)] transition hover:brightness-110"
             >
               Abrir Central completa
             </Link>

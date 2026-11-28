@@ -40,7 +40,7 @@ export function BackofficeHome() {
   return (
     <main className="kordena-page min-h-full px-4 py-4 sm:px-5 lg:px-6">
       <div className="kordena-enter mx-auto w-full max-w-[1500px] space-y-4">
-        <header className="relative overflow-hidden rounded-[1.5rem] border border-slate-700/60 bg-[linear-gradient(145deg,rgba(15,30,51,0.98),rgba(8,20,36,0.98))] p-4 shadow-[0_24px_60px_-40px_rgba(0,0,0,0.88)] backdrop-blur sm:p-5">
+        <header className="relative overflow-hidden rounded-[1.5rem] border border-slate-700/60 bg-card p-4 shadow-[0_24px_60px_-40px_rgba(0,0,0,0.88)] backdrop-blur sm:p-5">
           <div className="pointer-events-none absolute -right-20 -top-24 size-64 rounded-full bg-blue-500/10 blur-3xl" />
           <div className="relative flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="max-w-3xl">
@@ -97,7 +97,7 @@ export function BackofficeHome() {
             <Link
               key={module.id}
               href={module.href}
-              className="group rounded-2xl border border-slate-700/60 bg-[linear-gradient(145deg,rgba(15,30,51,0.97),rgba(8,20,36,0.97))] p-3.5 shadow-[0_20px_48px_-34px_rgba(0,0,0,0.82)] transition-all duration-200 hover:-translate-y-0.5 hover:border-sky-400/28 hover:shadow-[0_28px_62px_-34px_rgba(47,124,246,0.46)]"
+              className="group rounded-2xl border border-slate-700/60 bg-card p-3.5 shadow-[0_20px_48px_-34px_rgba(0,0,0,0.82)] transition-all duration-200 hover:-translate-y-0.5 hover:border-sky-400/28 hover:shadow-[0_28px_62px_-34px_rgba(47,124,246,0.46)]"
             >
               <div className="flex items-start justify-between gap-4">
                 <span className="flex size-9 items-center justify-center rounded-xl bg-slate-950 text-white shadow-lg shadow-slate-900/10">

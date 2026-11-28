@@ -252,7 +252,7 @@ export function DeliveryWorkspace() {
   if (auth.status === "authenticated" && !allowed) {
     return (
       <div className="flex min-h-full items-center justify-center bg-[#06101d] p-6">
-        <div className="max-w-md rounded-3xl border border-slate-700/60 bg-[linear-gradient(145deg,#0f1e33,#081421)] p-7 text-slate-100 shadow-[0_28px_76px_-40px_rgba(0,0,0,0.88)]">
+        <div className="max-w-md rounded-3xl border border-slate-700/60 bg-card p-7 text-slate-100 shadow-[0_28px_76px_-40px_rgba(0,0,0,0.88)]">
           <ShieldAlert className="size-9 text-amber-500" />
           <h1 className="mt-4 text-xl font-black text-slate-50">Delivery não liberado</h1>
           <p className="mt-2 text-sm leading-6 text-slate-500">
@@ -317,7 +317,7 @@ export function DeliveryWorkspace() {
 
         <section className="grid gap-5 xl:grid-cols-[0.95fr_1.35fr]">
           <div className="space-y-5">
-            <div className="rounded-3xl border border-slate-700/60 bg-[linear-gradient(145deg,rgba(15,30,51,0.98),rgba(8,20,36,0.98))] p-5 shadow-[0_22px_56px_-34px_rgba(0,0,0,0.82)]">
+            <div className="rounded-3xl border border-slate-700/60 bg-card p-5 shadow-[0_22px_56px_-34px_rgba(0,0,0,0.82)]">
               <p className="text-xs font-black uppercase tracking-[0.16em] text-sky-300">Cliente e endereço</p>
               <label className="mt-4 block text-sm font-bold text-slate-300" htmlFor="delivery-client">
                 Cliente CRM
@@ -359,7 +359,7 @@ export function DeliveryWorkspace() {
             </div>
 
             {cart ? (
-              <div className="rounded-3xl border border-slate-700/60 bg-[linear-gradient(145deg,rgba(15,30,51,0.98),rgba(8,20,36,0.98))] p-5 shadow-[0_22px_56px_-34px_rgba(0,0,0,0.82)]">
+              <div className="rounded-3xl border border-slate-700/60 bg-card p-5 shadow-[0_22px_56px_-34px_rgba(0,0,0,0.82)]">
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <p className="text-xs font-black uppercase tracking-[0.16em] text-sky-300">Carrinho</p>
@@ -414,7 +414,7 @@ export function DeliveryWorkspace() {
           </div>
 
           <div className="space-y-5">
-            <div className="rounded-3xl border border-slate-700/60 bg-[linear-gradient(145deg,rgba(15,30,51,0.98),rgba(8,20,36,0.98))] p-5 shadow-[0_22px_56px_-34px_rgba(0,0,0,0.82)]">
+            <div className="rounded-3xl border border-slate-700/60 bg-card p-5 shadow-[0_22px_56px_-34px_rgba(0,0,0,0.82)]">
               <div className="flex items-center gap-3">
                 <PackagePlus className="size-5 text-sky-300" />
                 <div>
@@ -448,7 +448,7 @@ export function DeliveryWorkspace() {
               )}
             </div>
 
-            <div className="rounded-3xl border border-slate-700/60 bg-[linear-gradient(145deg,rgba(15,30,51,0.98),rgba(8,20,36,0.98))] p-5 shadow-[0_22px_56px_-34px_rgba(0,0,0,0.82)]">
+            <div className="rounded-3xl border border-slate-700/60 bg-card p-5 shadow-[0_22px_56px_-34px_rgba(0,0,0,0.82)]">
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <p className="text-xs font-black uppercase tracking-[0.16em] text-sky-300">Acompanhamento</p>

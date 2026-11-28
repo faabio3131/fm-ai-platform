@@ -63,10 +63,10 @@ function ModuleCard({ module }: { module: ShellModuleDefinition }) {
 
   return (
     <Link href={module.href} className="group block h-full">
-      <Card className="h-full overflow-hidden border-slate-700/65 bg-[linear-gradient(145deg,rgba(15,30,51,0.98),rgba(8,20,36,0.98))] transition-all duration-200 hover:-translate-y-1 hover:border-sky-400/28 hover:shadow-[0_28px_62px_-34px_rgba(47,124,246,0.48)]">
+      <Card className="h-full overflow-hidden border-slate-700/65 bg-card transition-all duration-200 hover:-translate-y-1 hover:border-sky-400/28 hover:shadow-[0_28px_62px_-34px_rgba(47,124,246,0.48)]">
         <CardHeader className="p-3 pb-1.5">
           <div className="flex items-start justify-between gap-4">
-            <div className="flex size-9 items-center justify-center rounded-lg bg-[linear-gradient(145deg,#0f172a,#1e3a5f)] text-white shadow-[0_12px_24px_-16px_rgba(15,23,42,0.9)] ring-1 ring-white/10 transition group-hover:scale-[1.03] group-hover:bg-[linear-gradient(145deg,#1d4ed8,#0284c7)]">
+            <div className="flex size-9 items-center justify-center rounded-lg bg-secondary text-white shadow-[0_12px_24px_-16px_rgba(15,23,42,0.9)] ring-1 ring-white/10 transition group-hover:scale-[1.03] group-hover:bg-primary">
               {module.id === "gerente-ia" ? (
                 <KordenaBrainMark className="size-6" />
               ) : (
