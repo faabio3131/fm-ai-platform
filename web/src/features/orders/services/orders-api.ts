@@ -13,6 +13,12 @@ export interface OrderCenterFinancial {
   reconciliacao_status: string | null;
 }
 
+export interface OrderCenterItemSummary {
+  nome: string;
+  quantidade: number;
+  observacao: string | null;
+}
+
 export interface OrderCenterSummary {
   pedido_id: string;
   canal: string;
@@ -26,6 +32,8 @@ export interface OrderCenterSummary {
   possui_alerta: boolean;
   origem: string;
   versao: number;
+  itens_resumo?: OrderCenterItemSummary[];
+  observacoes?: string[];
 }
 
 export interface OrderCenterPage {

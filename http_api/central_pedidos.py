@@ -39,6 +39,12 @@ class CentralFinanceiroOut(BaseModel):
     reconciliacao_status: str | None
 
 
+class CentralItemResumoOut(BaseModel):
+    nome: str
+    quantidade: int
+    observacao: str | None
+
+
 class CentralPedidoResumoOut(BaseModel):
     pedido_id: str
     canal: str
@@ -52,6 +58,8 @@ class CentralPedidoResumoOut(BaseModel):
     possui_alerta: bool
     origem: str
     versao: int
+    itens_resumo: list[CentralItemResumoOut] = []
+    observacoes: list[str] = []
 
 
 class CentralPedidosPaginaOut(BaseModel):
@@ -162,6 +170,11 @@ def _resumo_out(resumo: Any) -> dict[str, Any]:
         "possui_alerta": resumo.possui_alerta,
         "origem": resumo.origem,
         "versao": resumo.versao,
+        "itens_resumo": [
+            {"nome": item.nome, "quantidade": item.quantidade, "observacao": item.observacao}
+            for item in getattr(resumo, "itens_resumo", ())
+        ],
+        "observacoes": list(getattr(resumo, "observacoes", ())),
     }
 
 

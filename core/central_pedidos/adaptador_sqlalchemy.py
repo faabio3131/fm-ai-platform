@@ -12,6 +12,7 @@ from core.pdv.modelos_orm import ReconciliacaoPDVORM, VendaLegadaLinkORM
 from core.pedidos.modelos_orm import (
     EventoPedidoPersistidoORM,
     ItemPedidoORM,
+    ObservacaoPedidoORM,
     PedidoORM,
 )
 from core.seguranca import AutorizarAcao, ContextoExecucao, Permissao
@@ -22,6 +23,7 @@ from .modelos import (
     EventoTimelineCentral,
     FiltroCentralPedidos,
     ItemDetalheCentral,
+    ItemResumoCentral,
     PaginaPedidosCentral,
     ResumoFinanceiroCentral,
     ResumoPedidoCentral,
@@ -219,6 +221,9 @@ class CentralPedidosSQLAlchemy:
         )
         rows = type_cast(list[tuple[PedidoORM, int]], self._session.execute(stmt).all())
         financeiros = self._financeiros(contexto, [row.id for row, _ in rows])
+        itens_por_pedido, observacoes_por_pedido = self._conteudo_resumido(
+            contexto, [row.id for row, _ in rows]
+        )
         resumos = []
         for row, quantidade in rows:
             financeiro = financeiros[row.id]
@@ -242,10 +247,49 @@ class CentralPedidosSQLAlchemy:
                 bool(alertas),
                 row.origem,
                 row.versao,
+                itens_por_pedido.get(row.id, ()),
+                observacoes_por_pedido.get(row.id, ()),
             )
             resumos.append(resumo)
         return PaginaPedidosCentral(
             tuple(resumos), filtros.pagina, filtros.tamanho_pagina, total
+        )
+
+    def _conteudo_resumido(
+        self, contexto: ContextoExecucao, pedido_ids: list[str]
+    ) -> tuple[
+        dict[str, tuple[ItemResumoCentral, ...]], dict[str, tuple[str, ...]]
+    ]:
+        """Itens e observações da página atual, sempre no escopo tenant/unidade."""
+        if not pedido_ids:
+            return {}, {}
+        itens: dict[str, list[ItemResumoCentral]] = {}
+        for item in self._session.scalars(
+            select(ItemPedidoORM)
+            .where(
+                ItemPedidoORM.tenant_id == contexto.tenant_id,
+                ItemPedidoORM.unidade_id == contexto.unidade_id,
+                ItemPedidoORM.pedido_id.in_(pedido_ids),
+            )
+            .order_by(ItemPedidoORM.pedido_id, ItemPedidoORM.ordem)
+        ):
+            itens.setdefault(item.pedido_id, []).append(
+                ItemResumoCentral(item.nome_produto, item.quantidade, item.observacao)
+            )
+        observacoes: dict[str, list[str]] = {}
+        for observacao in self._session.scalars(
+            select(ObservacaoPedidoORM)
+            .where(
+                ObservacaoPedidoORM.tenant_id == contexto.tenant_id,
+                ObservacaoPedidoORM.unidade_id == contexto.unidade_id,
+                ObservacaoPedidoORM.pedido_id.in_(pedido_ids),
+            )
+            .order_by(ObservacaoPedidoORM.pedido_id, ObservacaoPedidoORM.ordem)
+        ):
+            observacoes.setdefault(observacao.pedido_id, []).append(observacao.texto)
+        return (
+            {pedido: tuple(lista) for pedido, lista in itens.items()},
+            {pedido: tuple(lista) for pedido, lista in observacoes.items()},
         )
 
     def _aplicar_filtros_derivados(self, stmt, contexto, filtros):

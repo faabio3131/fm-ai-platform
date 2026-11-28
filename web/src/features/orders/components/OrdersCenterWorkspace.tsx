@@ -16,6 +16,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { ChannelChip } from "@/components/kordena/ChannelChip";
 import { Badge } from "@/components/ui/badge";
 import { MarketplaceChannelPanel } from "@/features/orders/components/MarketplaceChannelPanel";
 import { Button } from "@/components/ui/button";
@@ -135,6 +136,14 @@ function OrderRow({
         <p className="mt-1 text-xs text-slate-500">
           {dateTime(order.criado_em)} · {order.quantidade_itens} item(ns)
         </p>
+        {order.itens_resumo && order.itens_resumo.length > 0 ? (
+          <p className="mt-1 truncate text-xs text-slate-300">
+            {order.itens_resumo.map((item) => `${item.quantidade}× ${item.nome}${item.observacao ? ` (${item.observacao})` : ""}`).join(" · ")}
+          </p>
+        ) : null}
+        {(order.observacoes ?? []).length > 0 ? (
+          <p className="mt-1 truncate text-xs font-semibold text-amber-300">{(order.observacoes ?? []).join(" · ")}</p>
+        ) : null}
       </div>
       <div>
         <Badge variant="outline" className={statusClass(order.status)}>
@@ -142,7 +151,7 @@ function OrderRow({
         </Badge>
       </div>
       <div className="text-sm">
-        <p className="font-semibold text-slate-200">{humanize(order.canal)}</p>
+        <ChannelChip channel={order.canal} />
         <p className="mt-1 text-xs text-slate-500">
           {humanize(order.financeiro.situacao)}
         </p>

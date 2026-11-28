@@ -395,3 +395,23 @@ def test_comando_negado_por_rbac_tambem_e_auditado(session):
     assert erro.value.codigo == "permissao_insuficiente"
     assert len(auditoria.eventos) == 1
     assert auditoria.eventos[0].resultado == "negado"
+
+
+def test_lista_traz_itens_e_observacoes_somente_do_escopo(session):
+    salvar(session, "p-1", minutos=1)
+    # Mesmo id de pedido em outro tenant/unidade não pode vazar para a fila.
+    salvar(session, "p-1", tenant="tenant-b", unidade="unidade-b")
+    pagina = CentralPedidosSQLAlchemy(session, agora=lambda: AGORA).listar(
+        contexto(), FiltroCentralPedidos()
+    )
+    resumo = pagina.itens[0]
+    detalhe = CentralPedidosSQLAlchemy(session, agora=lambda: AGORA).detalhar(
+        contexto(), "p-1"
+    )
+    assert detalhe is not None
+    assert [(i.nome, i.quantidade, i.observacao) for i in resumo.itens_resumo] == [
+        (i.nome, i.quantidade, i.observacao) for i in detalhe.itens
+    ]
+    assert resumo.observacoes == detalhe.observacoes
+    assert len(resumo.itens_resumo) == len(detalhe.itens)
+    assert len(resumo.observacoes) == len(detalhe.observacoes) == 1
