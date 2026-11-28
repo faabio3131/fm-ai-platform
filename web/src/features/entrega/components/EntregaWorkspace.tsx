@@ -15,6 +15,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { getOrderDetail, type OrderCenterDetail } from "@/features/orders/services/orders-api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -101,6 +102,7 @@ export function EntregaWorkspace() {
   const [drivers, setDrivers] = useState<EntregadorElegivel[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<EntregaDetail | null>(null);
+  const [orderDetail, setOrderDetail] = useState<OrderCenterDetail | null>(null);
   const [selectedDriver, setSelectedDriver] = useState("");
   const [checklist, setChecklist] = useState({
     itens: false,
@@ -144,6 +146,12 @@ export function EntregaWorkspace() {
       setSelectedDriver(result.entrega.entregador_id ?? "");
       setProofReference(result.entrega.prova_entrega_ref ?? `proof://${result.entrega.pedido_id}`);
       setError(null);
+      // Itens e observações (ex.: troco) vêm da Central de Pedidos; sem permissão de
+      // leitura do pedido, a entrega segue funcionando sem esse quadro.
+      setOrderDetail(null);
+      void getOrderDetail(result.entrega.pedido_id)
+        .then((order) => setOrderDetail(order))
+        .catch(() => setOrderDetail(null));
     } catch (caught) {
       setDetail(null);
       setError(errorMessage(caught, "Não foi possível abrir a entrega."));
@@ -344,6 +352,25 @@ export function EntregaWorkspace() {
                         {selected.motivo_bloqueio_troca}
                       </p>
                     ) : null}
+                  </div>
+                ) : null}
+
+                {orderDetail && orderDetail.resumo.pedido_id === selected.pedido_id ? (
+                  <div className="rounded-2xl border border-slate-700/45 p-4" aria-label="Itens do pedido">
+                    <p className="text-xs font-black uppercase tracking-[0.16em] text-sky-300">Itens do pedido</p>
+                    <ul className="mt-2 space-y-1 text-sm text-slate-100">
+                      {orderDetail.itens.map((item) => (
+                        <li key={item.item_id}>
+                          {item.quantidade}× {item.nome}
+                          {item.observacao ? <span className="text-amber-300"> ({item.observacao})</span> : null}
+                        </li>
+                      ))}
+                    </ul>
+                    {orderDetail.observacoes.map((note, index) => (
+                      <p key={index} className={`mt-2 rounded-lg px-3 py-2 text-sm font-bold ${/troco/i.test(note) ? "border border-amber-400/50 bg-amber-400/10 text-amber-200" : "bg-slate-950/40 text-slate-300"}`}>
+                        {/troco/i.test(note) ? "Levar troco — " : ""}{note}
+                      </p>
+                    ))}
                   </div>
                 ) : null}
 

@@ -54,6 +54,15 @@ class ResumoFinanceiroCentral:
 
 
 @dataclass(frozen=True)
+class ItemResumoCentral:
+    """Item compacto para cartões da fila (nome, quantidade e observação)."""
+
+    nome: str
+    quantidade: int
+    observacao: str | None
+
+
+@dataclass(frozen=True)
 class ResumoPedidoCentral:
     pedido_id: str
     canal: str
@@ -67,6 +76,8 @@ class ResumoPedidoCentral:
     possui_alerta: bool
     origem: str
     versao: int
+    itens_resumo: tuple[ItemResumoCentral, ...] = ()
+    observacoes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
