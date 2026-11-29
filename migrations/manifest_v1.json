@@ -280,6 +280,10 @@
     {
       "version": "0072_stock_nfe_entries_v1",
       "sha256": "dcd0783c6c020664452e3b7536b265a8a7b5ed779316915a2c4536272d4bf221"
+    },
+    {
+      "version": "0073_cash_shift_v1",
+      "sha256": "696da3420b2d414e5ca922025c97ee5063300c8580931c47fd76e91789797ab6"
     }
   ]
 }

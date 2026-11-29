@@ -92,6 +92,7 @@ def _painel():
             cmv_estimado_atual=Decimal("60.00"),
             margem_estimada_atual=Decimal("90.00"),
             cobertura_cmv_itens_pct=Decimal("75.0"),
+            vendas_por_canal=(("salao", 3, Decimal("100.00")), ("ifood", 1, Decimal("50.00"))),
         ),
         operacional=SimpleNamespace(
             pedidos=4,
@@ -175,6 +176,10 @@ def test_painel_executivo_reutiliza_application_e_escopo_ativo(
             "cmv_estimado_atual": "60.00",
             "margem_estimada_atual": "90.00",
             "cobertura_cmv_itens_pct": "75.0",
+            "vendas_por_canal": [
+                {"canal": "salao", "quantidade": 3, "valor": "100.00"},
+                {"canal": "ifood", "quantidade": 1, "valor": "50.00"},
+            ],
         },
         "operacional": {
             "pedidos": 4,

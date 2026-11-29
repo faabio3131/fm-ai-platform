@@ -13,6 +13,7 @@ import {
   Truck,
   Users,
 } from "lucide-react";
+import { ChannelChip } from "@/components/kordena/ChannelChip";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -139,6 +140,10 @@ export function ExecutiveDashboardWorkspace() {
               </Panel>
             </section>
 
+            <Panel title="Canal próprio × marketplaces" icon={CircleDollarSign}>
+              <ChannelSplit rows={painel.financeiro.vendas_por_canal ?? []} />
+            </Panel>
+
             <Panel title="Delivery e entrega" icon={Truck}>
               {painel.operacional.entregas_por_status.length === 0 ? (
                 <p className="text-sm text-slate-400">Nenhuma entrega registrada no escopo atual.</p>
@@ -159,6 +164,42 @@ export function ExecutiveDashboardWorkspace() {
         ) : null}
       </div>
     </main>
+  );
+}
+
+const MARKETPLACE_CHANNELS = new Set(["ifood", "food99", "keeta", "marketplace"]);
+
+function ChannelSplit({ rows }: { rows: { canal: string; quantidade: number; valor: string }[] }) {
+  const total = rows.reduce((sum, row) => sum + Number(row.valor), 0);
+  if (!rows.length || total <= 0) {
+    return <p className="text-sm text-slate-400">Nenhuma venda reconhecida no escopo atual.</p>;
+  }
+  const marketplaces = rows.filter((row) => MARKETPLACE_CHANNELS.has(row.canal)).reduce((sum, row) => sum + Number(row.valor), 0);
+  const own = total - marketplaces;
+  const bar = (part: number, color: string) => (
+    <div className="h-2 overflow-hidden rounded-full bg-slate-800"><div className="h-full rounded-full" style={{ width: `${(part / total) * 100}%`, background: color }} /></div>
+  );
+  const pct = (part: number) => `${((part / total) * 100).toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%`;
+  return (
+    <div className="space-y-3">
+      <div>
+        <div className="mb-1 flex justify-between text-sm"><span className="text-slate-300">Canal próprio (salão, balcão, delivery, WhatsApp)</span><b>{moeda(String(own))} · {pct(own)}</b></div>
+        {bar(own, "var(--primary)")}
+      </div>
+      <div>
+        <div className="mb-1 flex justify-between text-sm"><span className="text-slate-300">Marketplaces (iFood, 99Food, Keeta)</span><b>{moeda(String(marketplaces))} · {pct(marketplaces)}</b></div>
+        {bar(marketplaces, "var(--warning)")}
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        {rows.map((row) => (
+          <div key={row.canal} className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-slate-950/55 px-3 py-2">
+            <ChannelChip channel={row.canal} />
+            <span className="text-sm tabular-nums text-slate-200">{row.quantidade} · {moeda(row.valor)}</span>
+          </div>
+        ))}
+      </div>
+      <p className="text-xs text-slate-500">A comissão de cada marketplace depende do contrato da loja e não é estimada aqui.</p>
+    </div>
   );
 }
 

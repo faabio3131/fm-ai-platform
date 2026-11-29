@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, is_dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from traceback import extract_tb
@@ -15,6 +15,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from application.gerente_ia_web import AplicacaoGerenteIAWebV1
@@ -27,6 +28,7 @@ from core.seguranca.erros import CredenciaisInvalidas, ErroSeguranca
 from core.seguranca.permissoes import Permissao
 from core.seguranca.segredos import SecretStore
 from http_api.auth import AuthSessionRuntime
+from infra.gerente_ia.modelos_orm import PreviewGerenteIAORM
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +137,63 @@ def build_gerente_ia_web_router(
 ) -> APIRouter:
     router = APIRouter(prefix="/v1/gerente-ia", tags=["gerente-ia-web"])
     app = AplicacaoGerenteIAWebV1(session_factory, secret_store=secret_store)
+
+    @router.get("/metricas", response_model=None)
+    def metricas(request: Request, dias: int = 30) -> dict[str, Any] | JSONResponse:
+        """Ações que o Core propôs e quantas a equipe aprovou, na unidade ativa."""
+        try:
+            contexto = _contexto(
+                request,
+                auth_runtime=auth_runtime,
+                permissao=Permissao.GERENTE_IA_CONSULTAR,
+            )
+            janela = max(1, min(int(dias), 365))
+            agora = datetime.now(timezone.utc)
+            desde = agora - timedelta(days=janela)
+            with session_factory() as session:
+                linhas = session.execute(
+                    select(
+                        PreviewGerenteIAORM.tool,
+                        PreviewGerenteIAORM.status,
+                        PreviewGerenteIAORM.expira_em,
+                    ).where(
+                        PreviewGerenteIAORM.tenant_id == contexto.tenant_id,
+                        PreviewGerenteIAORM.unidade_id == contexto.unidade_id,
+                        PreviewGerenteIAORM.criado_em >= desde,
+                    )
+                ).all()
+            contagem = {"propostas": 0, "executadas": 0, "pendentes": 0, "nao_aproveitadas": 0}
+            por_tool: dict[str, dict[str, int]] = {}
+            for tool, status_preview, expira_em in linhas:
+                expira = expira_em if expira_em.tzinfo else expira_em.replace(tzinfo=timezone.utc)
+                if status_preview == "executado":
+                    chave = "executadas"
+                elif status_preview in {"pendente", "executando"} and expira > agora:
+                    chave = "pendentes"
+                else:
+                    chave = "nao_aproveitadas"
+                contagem["propostas"] += 1
+                contagem[chave] += 1
+                item = por_tool.setdefault(str(tool), {"propostas": 0, "executadas": 0})
+                item["propostas"] += 1
+                if chave == "executadas":
+                    item["executadas"] += 1
+            decididas = contagem["executadas"] + contagem["nao_aproveitadas"]
+            return {
+                "dias": janela,
+                **contagem,
+                "taxa_aprovacao": (
+                    round(contagem["executadas"] / decididas, 4) if decididas else None
+                ),
+                "por_acao": [
+                    {"acao": acao, **valores}
+                    for acao, valores in sorted(
+                        por_tool.items(), key=lambda par: par[1]["propostas"], reverse=True
+                    )
+                ],
+            }
+        except Exception as exc:  # noqa: BLE001 - boundary HTTP fail-closed
+            return _tratar_erro(exc)
 
     @router.post("/perguntar", response_model=None)
     def perguntar(payload: PerguntaIn, request: Request) -> dict[str, Any] | JSONResponse:

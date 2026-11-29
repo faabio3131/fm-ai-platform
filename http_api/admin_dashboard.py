@@ -62,6 +62,10 @@ def _painel_out(painel: Any) -> dict[str, Any]:
                 else None
             ),
             "cobertura_cmv_itens_pct": str(financeiro.cobertura_cmv_itens_pct),
+            "vendas_por_canal": [
+                {"canal": canal, "quantidade": quantidade, "valor": str(valor)}
+                for canal, quantidade, valor in getattr(financeiro, "vendas_por_canal", ())
+            ],
         },
         "operacional": {
             "pedidos": operacional.pedidos,

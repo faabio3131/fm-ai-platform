@@ -123,6 +123,16 @@ export const SHELL_MODULES: readonly ShellModuleDefinition[] = [
     allPermissions: ["gerente_ia.consultar"],
   },
   {
+    id: "caixa-turno",
+    label: "Caixa do turno",
+    description: "Fundo de troco, sangria, suprimento e conferência da gaveta.",
+    href: "/caixa",
+    group: "operacao",
+    icon: "financeiro",
+    available: true,
+    anyPermissions: ["caixa.abrir", "caixa.fechar", "financeiro.visualizar"],
+  },
+  {
     id: "pagamentos",
     label: "Pagamentos e PIX",
     description: "Ledger financeiro, status de PIX e reconciliação PagBank governada.",

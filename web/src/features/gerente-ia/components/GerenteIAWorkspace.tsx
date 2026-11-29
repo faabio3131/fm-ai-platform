@@ -13,6 +13,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import Link from "next/link";
+import { GerenteIAMetricasPanel } from "@/features/gerente-ia/components/GerenteIAMetricas";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import { KordenaBrainMark } from "@/components/brand/KordenaBrainMark";
@@ -350,6 +351,8 @@ export function GerenteIAWorkspace() {
             </div>
           </div>
         </header>
+
+        <GerenteIAMetricasPanel />
 
         <section className="kordena-panel-dark rounded-[1.35rem] p-4 sm:p-4">
           <div>

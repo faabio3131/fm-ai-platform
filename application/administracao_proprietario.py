@@ -59,6 +59,8 @@ class ResumoFinanceiroAdmin:
     cmv_estimado_atual: Decimal | None
     margem_estimada_atual: Decimal | None
     cobertura_cmv_itens_pct: Decimal
+    # (canal, quantidade de vendas, valor) — vendas reconhecidas por canal do pedido.
+    vendas_por_canal: tuple[tuple[str, int, Decimal], ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -806,6 +808,26 @@ class AplicacaoAdministracaoProprietarioV1:
             ).one()
             vendas_total_dec = _decimal(vendas_total)
             vendas_qtd_int = int(vendas_qtd or 0)
+            por_canal = session.execute(
+                select(
+                    PedidoORM.canal,
+                    func.count(VendaFinanceiraORM.id),
+                    func.coalesce(func.sum(VendaFinanceiraORM.valor), 0),
+                )
+                .select_from(VendaFinanceiraORM)
+                .join(
+                    PedidoORM,
+                    (PedidoORM.tenant_id == VendaFinanceiraORM.tenant_id)
+                    & (PedidoORM.unidade_id == VendaFinanceiraORM.unidade_id)
+                    & (PedidoORM.id == VendaFinanceiraORM.pedido_id),
+                )
+                .where(
+                    VendaFinanceiraORM.tenant_id == contexto.tenant_id,
+                    VendaFinanceiraORM.unidade_id.in_(alvo),
+                )
+                .group_by(PedidoORM.canal)
+                .order_by(func.coalesce(func.sum(VendaFinanceiraORM.valor), 0).desc())
+            ).all()
 
             pagamentos = session.execute(
                 select(
@@ -903,6 +925,10 @@ class AplicacaoAdministracaoProprietarioV1:
                     cmv_estimado_atual=cmv,
                     margem_estimada_atual=margem,
                     cobertura_cmv_itens_pct=cobertura,
+                    vendas_por_canal=tuple(
+                        (str(canal), int(quantidade or 0), _decimal(valor))
+                        for canal, quantidade, valor in por_canal
+                    ),
                 ),
                 operacional=ResumoOperacionalAdmin(
                     pedidos=pedidos,
