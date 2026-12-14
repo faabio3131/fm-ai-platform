@@ -87,16 +87,33 @@ def test_turno_completo_com_ledger_sangria_suprimento_e_fechamento(monkeypatch) 
 
     sup = _post(client, "/v1/caixa/turno/movimentos", {"tipo": "suprimento", "valor": "50"}, "mov-1")
     assert sup.status_code == 200 and sup.json()["esperado"] == "364.00"
+    assert sup.json()["versao"] == situacao["versao"] + 1
+    conferida_antes_do_suprimento = _post(
+        client, "/v1/caixa/turno/fechar",
+        {"valor_contado": "314", "versao_esperada": situacao["versao"]},
+    )
+    assert conferida_antes_do_suprimento.status_code == 409
+    assert conferida_antes_do_suprimento.json() == {"erro": "caixa.versao_divergente"}
     muito = _post(client, "/v1/caixa/turno/movimentos", {"tipo": "sangria", "valor": "1000"}, "mov-2")
     assert muito.status_code == 422 and muito.json() == {"erro": "caixa.sangria_maior_que_saldo"}
     sang = _post(client, "/v1/caixa/turno/movimentos",
                  {"tipo": "sangria", "valor": "150", "motivo": "Cofre"}, "mov-3")
     assert sang.status_code == 200
     assert sang.json()["esperado"] == "214.00"
+    assert sang.json()["versao"] == sup.json()["versao"] + 1
+    conferida_antes_da_sangria = _post(
+        client, "/v1/caixa/turno/fechar",
+        {"valor_contado": "364", "versao_esperada": sup.json()["versao"]},
+    )
+    assert conferida_antes_da_sangria.status_code == 409
+    assert conferida_antes_da_sangria.json() == {"erro": "caixa.versao_divergente"}
     assert [m["tipo"] for m in sang.json()["movimentos"]] == ["suprimento", "sangria"]
     repetida = _post(client, "/v1/caixa/turno/movimentos",
                      {"tipo": "sangria", "valor": "150", "motivo": "Cofre"}, "mov-3")
+    assert repetida.status_code == 200
     assert repetida.json()["sangrias"] == "150.00"
+    assert repetida.json()["versao"] == sang.json()["versao"]
+    assert repetida.json()["movimentos"] == sang.json()["movimentos"]
 
     versao = sang.json()["versao"]
     fechado = _post(client, "/v1/caixa/turno/fechar",
@@ -104,6 +121,7 @@ def test_turno_completo_com_ledger_sangria_suprimento_e_fechamento(monkeypatch) 
     assert fechado.status_code == 200, fechado.text
     corpo = fechado.json()
     assert corpo["status"] == "fechado"
+    assert corpo["versao"] == versao + 1
     assert corpo["esperado"] == "214.00" and corpo["contado"] == "210.00"
     assert corpo["diferenca"] == "-4.00"
 
