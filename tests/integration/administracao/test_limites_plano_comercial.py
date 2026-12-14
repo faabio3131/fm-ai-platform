@@ -17,6 +17,7 @@ from sqlalchemy.pool import StaticPool
 from application.administracao_proprietario import (
     AplicacaoAdministracaoProprietarioV1,
 )
+from application import commercial_plan_limits
 from application.commercial_plan_limits import LimitePlanoExcedido
 from core.administracao import UnidadeAdministrativa
 from core.seguranca.permissoes import Papel
@@ -286,3 +287,36 @@ def test_api_responde_409_com_limite_e_uso(modulo: str, funcao: str) -> None:
         "limite": 3,
         "em_uso": 3,
     }
+
+
+def test_limites_contam_uso_depois_do_bloqueio_da_projecao(monkeypatch) -> None:
+    factory = sessionmaker(bind=_engine(), expire_on_commit=False)
+    for capability_key in ("units.max", "users.max"):
+        ordem: list[str] = []
+
+        def resolver(_session, *, tenant_id, capability_key, bloquear=True):
+            assert tenant_id == TENANT
+            assert bloquear
+            ordem.append("bloqueio_da_projecao")
+            return commercial_plan_limits.LimitePlanoResolvido(
+                capability_key=capability_key,
+                aplicado=True,
+                limite=3,
+                motivo="plan_limit_applied",
+            )
+
+        def contar() -> int:
+            assert ordem == ["bloqueio_da_projecao"]
+            ordem.append("contagem_fresca")
+            return 3
+
+        monkeypatch.setattr(commercial_plan_limits, "resolver_limite", resolver)
+        with factory() as session, pytest.raises(LimitePlanoExcedido) as erro:
+            commercial_plan_limits.exigir_capacidade_quantitativa(
+                session,
+                tenant_id=TENANT,
+                capability_key=capability_key,
+                obter_em_uso=contar,
+            )
+        assert erro.value.em_uso == 3
+        assert ordem == ["bloqueio_da_projecao", "contagem_fresca"]
