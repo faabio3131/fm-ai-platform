@@ -308,8 +308,23 @@ class AplicacaoCaixaTurno:
                     criado_em=self._agora(),
                 )
             )
-            session.flush()
-            resultado = self._resumo(session, contexto, turno)
+            # A conferência fica obsoleta quando um movimento novo muda o saldo.
+            # Replays retornam antes daqui e não avançam a versão.
+            atualizado = session.execute(
+                update(CAIXA_TURNOS)
+                .where(
+                    CAIXA_TURNOS.c.tenant_id == contexto.tenant_id,
+                    CAIXA_TURNOS.c.unidade_id == contexto.unidade_id,
+                    CAIXA_TURNOS.c.id == turno._mapping["id"],
+                    CAIXA_TURNOS.c.status == "aberto",
+                    CAIXA_TURNOS.c.versao == turno._mapping["versao"],
+                )
+                .values(versao=CAIXA_TURNOS.c.versao + 1)
+                .returning(CAIXA_TURNOS)
+            ).first()
+            if atualizado is None:
+                raise ErroCaixaTurno("caixa.versao_divergente")
+            resultado = self._resumo(session, contexto, atualizado)
             uow.commit()
             return resultado
 

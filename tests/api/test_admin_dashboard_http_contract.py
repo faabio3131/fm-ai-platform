@@ -223,3 +223,22 @@ def test_painel_executivo_encaminha_multiplas_unidades_ao_boundary(
 
     assert response.status_code == 200
     assert unidades_recebidas == [(UNIDADE_A, UNIDADE_B)]
+
+
+def test_uso_atendimentos_ia_exige_step_up_e_responde_sem_cota_para_tenant_legado(
+    monkeypatch,
+) -> None:
+    client = _infra(monkeypatch)
+    assert client.get("/v1/admin/plano/uso-atendimentos-ia").status_code == 401
+
+    _login(client)
+    sem_step_up = client.get("/v1/admin/plano/uso-atendimentos-ia")
+    assert sem_step_up.status_code == 403
+
+    _step_up(client)
+    resposta = client.get("/v1/admin/plano/uso-atendimentos-ia")
+    assert resposta.status_code == 200
+    corpo = resposta.json()
+    assert corpo["cota_aplicada"] is False
+    assert corpo["em_uso"] == 0
+    assert corpo["alertas"] == []

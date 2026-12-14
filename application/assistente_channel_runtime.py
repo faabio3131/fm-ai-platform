@@ -25,6 +25,10 @@ from application.assistente_atendimento_runtime import (
     _contexto_agente,
 )
 from application.assistente_handoff_transacoes import HandoffAssistenteTransacionalV1
+from application.kordena_cota_atendimento_ia import (
+    DecisaoCotaAtendimentoIA,
+    registrar_atendimento_ia,
+)
 from core.assistente_atendimento.atendimento_modelos import (
     CarrinhoAtendimento,
     CotacaoEntregaAtendimento,
@@ -312,6 +316,31 @@ def _serializar_runtime(runtime: ResultadoRuntimeAssistente) -> dict[str, object
             "auditoria": list(resultado.auditoria),
         },
     }
+
+
+def _runtime_inicial_sem_ia(
+    *,
+    contexto: ContextoExecucao,
+    conversa_id: str,
+    mensagem: str,
+) -> ResultadoRuntimeAssistente:
+    """Estado mínimo para passar a conversa a uma pessoa sem chamar a IA."""
+
+    return ResultadoRuntimeAssistente(
+        contexto=ContextoAtendimento(
+            contexto_execucao=_contexto_agente(contexto),
+            conversa_id=conversa_id,
+            canal="whatsapp",
+            cliente=ClienteAtendimento(
+                tipo=TipoClienteAtendimento.NOVO,
+                cliente_ref=None,
+            ),
+        ),
+        resultado=ResultadoAtendimento(
+            estado=EstadoAtendimento.HANDOFF_HUMANO,
+            mensagem=mensagem,
+        ),
+    )
 
 
 def _restaurar_runtime(
@@ -666,6 +695,33 @@ class RuntimeCanalWhatsAppV1:
                 enviados += 1
             uow.commit()
             return enviados
+        except Exception:
+            uow.rollback()
+            raise
+        finally:
+            db.close()
+
+    def _registrar_cota_ia(
+        self,
+        *,
+        tenant_id: str,
+        unidade_id: str,
+        sender_hash: str,
+        mensagem_id: str,
+    ) -> DecisaoCotaAtendimentoIA:
+        db = self._session_factory()
+        uow = UnitOfWorkV1.adotar_session(db)
+        try:
+            decisao = registrar_atendimento_ia(
+                db,
+                tenant_id=tenant_id,
+                unidade_id=unidade_id,
+                sender_hash=sender_hash,
+                mensagem_id=mensagem_id,
+                agora=datetime.now(timezone.utc),
+            )
+            uow.commit()
+            return decisao
         except Exception:
             uow.rollback()
             raise
@@ -1048,7 +1104,32 @@ class RuntimeCanalWhatsAppV1:
         finally:
             db.close()
 
-        if mensagem.tipo == "text":
+        cota_ia = None
+        if mensagem.tipo in {"text", "audio"} and not (
+            previous is not None
+            and previous.resultado.estado is EstadoAtendimento.HANDOFF_HUMANO
+        ):
+            cota_ia = self._registrar_cota_ia(
+                tenant_id=tenant_id,
+                unidade_id=unidade_id,
+                sender_hash=sender_hash,
+                mensagem_id=mensagem.mensagem_id,
+            )
+
+        if cota_ia is not None and not cota_ia.liberado:
+            runtime_atual = self._handoff_resultado(
+                runtime=(
+                    previous
+                    if previous is not None
+                    else _runtime_inicial_sem_ia(
+                        contexto=contexto,
+                        conversa_id=conversa_id,
+                        mensagem="",
+                    )
+                ),
+                motivo=f"cota_atendimentos_ia:{cota_ia.motivo}",
+            )
+        elif mensagem.tipo == "text":
             texto = (mensagem.texto or "").strip()
             if not texto:
                 raise ValueError("mensagem_whatsapp_texto_vazio")
@@ -1100,21 +1181,10 @@ class RuntimeCanalWhatsAppV1:
                 )
         else:
             if previous is None:
-                cliente = ClienteAtendimento(
-                    tipo=TipoClienteAtendimento.NOVO,
-                    cliente_ref=None,
-                )
-                previous = ResultadoRuntimeAssistente(
-                    contexto=ContextoAtendimento(
-                        contexto_execucao=_contexto_agente(contexto),
-                        conversa_id=conversa_id,
-                        canal="whatsapp",
-                        cliente=cliente,
-                    ),
-                    resultado=ResultadoAtendimento(
-                        estado=EstadoAtendimento.HANDOFF_HUMANO,
-                        mensagem="Este tipo de mensagem precisa de atendimento humano.",
-                    ),
+                previous = _runtime_inicial_sem_ia(
+                    contexto=contexto,
+                    conversa_id=conversa_id,
+                    mensagem="Este tipo de mensagem precisa de atendimento humano.",
                 )
             runtime_atual = self._handoff_resultado(
                 runtime=previous,

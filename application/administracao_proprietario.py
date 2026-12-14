@@ -16,6 +16,11 @@ from uuid import uuid4
 from sqlalchemy import MetaData, Table, func, select
 from sqlalchemy.orm import Session
 
+from application.commercial_plan_limits import (
+    CAPABILITY_UNIDADES,
+    CAPABILITY_USUARIOS,
+    exigir_capacidade_quantitativa,
+)
 from core.administracao import (
     ConfiguracaoEstabelecimento,
     EmpresaAdministrativa,
@@ -164,6 +169,37 @@ class AplicacaoAdministracaoProprietarioV1:
         permitidas = set(contexto.unidades_permitidas)
         return tuple(
             unidade for unidade in todas if unidade.unidade_id in permitidas
+        )
+
+    @staticmethod
+    def _exigir_vaga_unidade(*, session: Session, tenant_id: str) -> None:
+        def contar_ativas() -> int:
+            ativas = RepositorioAdministracaoSQLAlchemy(session).listar_unidades(
+                tenant_id=tenant_id,
+                incluir_inativas=False,
+            )
+            return len(ativas)
+
+        exigir_capacidade_quantitativa(
+            session,
+            tenant_id=tenant_id,
+            capability_key=CAPABILITY_UNIDADES,
+            obter_em_uso=contar_ativas,
+        )
+
+    @staticmethod
+    def _exigir_vaga_usuario(*, session: Session, tenant_id: str) -> None:
+        def contar_ativos() -> int:
+            identidades = RepositorioIdentidadesSQLAlchemy(session).listar_por_tenant(
+                tenant_id=tenant_id,
+            )
+            return sum(1 for identidade in identidades if identidade.ativo)
+
+        exigir_capacidade_quantitativa(
+            session,
+            tenant_id=tenant_id,
+            capability_key=CAPABILITY_USUARIOS,
+            obter_em_uso=contar_ativos,
         )
 
     def _exigir_unidade_administravel(
@@ -337,6 +373,10 @@ class AplicacaoAdministracaoProprietarioV1:
         with self._session_factory() as session:
             uow = UnitOfWorkV1.adotar_session(session)
             repo = RepositorioAdministracaoSQLAlchemy(session)
+            if unidade.ativa:
+                self._exigir_vaga_unidade(
+                    session=session, tenant_id=contexto.tenant_id
+                )
             criada = repo.criar_unidade(unidade)
             garantir_loja_legada_para_escopo(
                 session,
@@ -399,6 +439,10 @@ class AplicacaoAdministracaoProprietarioV1:
             )
             if anterior is None:
                 raise LookupError("unidade_admin_ausente")
+            if unidade.ativa and not anterior.ativa:
+                self._exigir_vaga_unidade(
+                    session=session, tenant_id=contexto.tenant_id
+                )
             atual = repo.atualizar_unidade(
                 unidade,
                 versao_esperada=versao_esperada,
@@ -537,6 +581,7 @@ class AplicacaoAdministracaoProprietarioV1:
                 raise PermissionError("usuario_unidades_fora_do_tenant")
             if unidade_padrao_id not in unidades:
                 raise PermissionError("unidade_padrao_fora_das_permitidas")
+            self._exigir_vaga_usuario(session=session, tenant_id=contexto.tenant_id)
             identidade = RepositorioIdentidadesSQLAlchemy(session).criar_usuario(
                 email=email,
                 password=password,
@@ -600,6 +645,10 @@ class AplicacaoAdministracaoProprietarioV1:
             anterior = repo.obter_por_id(usuario_id=usuario_id)
             if anterior is None or anterior.tenant_id != contexto.tenant_id:
                 raise LookupError("usuario_admin_ausente")
+            if ativo and not anterior.ativo:
+                self._exigir_vaga_usuario(
+                    session=session, tenant_id=contexto.tenant_id
+                )
 
             repo.definir_papeis(usuario_id=usuario_id, papeis=papeis_set)
             repo.definir_unidades(
