@@ -173,31 +173,33 @@ class AplicacaoAdministracaoProprietarioV1:
 
     @staticmethod
     def _exigir_vaga_unidade(*, session: Session, tenant_id: str) -> None:
-        ativas = RepositorioAdministracaoSQLAlchemy(session).listar_unidades(
-            tenant_id=tenant_id,
-            incluir_inativas=False,
-        )
+        def contar_ativas() -> int:
+            ativas = RepositorioAdministracaoSQLAlchemy(session).listar_unidades(
+                tenant_id=tenant_id,
+                incluir_inativas=False,
+            )
+            return len(ativas)
+
         exigir_capacidade_quantitativa(
             session,
             tenant_id=tenant_id,
             capability_key=CAPABILITY_UNIDADES,
-            em_uso=len(ativas),
+            obter_em_uso=contar_ativas,
         )
 
     @staticmethod
     def _exigir_vaga_usuario(*, session: Session, tenant_id: str) -> None:
-        ativos = [
-            identidade
-            for identidade in RepositorioIdentidadesSQLAlchemy(
-                session
-            ).listar_por_tenant(tenant_id=tenant_id)
-            if identidade.ativo
-        ]
+        def contar_ativos() -> int:
+            identidades = RepositorioIdentidadesSQLAlchemy(session).listar_por_tenant(
+                tenant_id=tenant_id,
+            )
+            return sum(1 for identidade in identidades if identidade.ativo)
+
         exigir_capacidade_quantitativa(
             session,
             tenant_id=tenant_id,
             capability_key=CAPABILITY_USUARIOS,
-            em_uso=len(ativos),
+            obter_em_uso=contar_ativos,
         )
 
     def _exigir_unidade_administravel(
