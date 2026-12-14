@@ -333,7 +333,8 @@ def test_atraso_e_renovacao_paga_voltam_para_ativa() -> None:
         due_date=(paid + timedelta(minutes=1)).isoformat(),
     )
     assert late.status == BillingWebhookInboxStatus.PROCESSED.value, late.last_error_code
-    assert _subscription(factory).status == "past_due"
+    antes = _subscription(factory)
+    assert antes.status == "past_due"
 
     renewed = _send(
         app,
@@ -343,7 +344,42 @@ def test_atraso_e_renovacao_paga_voltam_para_ativa() -> None:
         order_id="ordem-3",
     )
     assert renewed.status == BillingWebhookInboxStatus.PROCESSED.value, renewed.last_error_code
-    assert _subscription(factory).status == "active"
+    depois = _subscription(factory)
+    assert depois.status == "active"
+    assert depois.version == antes.version + 1
+    assert depois.current_period_end > antes.current_period_end
+
+
+def test_renovacao_bloqueada_nao_reativa_assinatura() -> None:
+    factory, app, clock = _infra()
+    paid = datetime.now(UTC) - timedelta(minutes=10)
+    _send(app, clock, "purchase_approved", when=paid, order_id="ordem-1")
+    atraso = paid + timedelta(minutes=1)
+    late = _send(
+        app, clock, "subscription_late", when=atraso, order_id="ordem-2",
+        due_date=atraso.isoformat(),
+    )
+    assert late.status == BillingWebhookInboxStatus.PROCESSED.value
+    with factory.begin() as session:
+        row = session.scalar(
+            select(FMCommercialSubscriptionORM).where(
+                FMCommercialSubscriptionORM.subscription_id == SUB_ID
+            )
+        )
+        assert row is not None
+        row.cancel_at_period_end = True
+
+    antes = _subscription(factory)
+    assert antes.status == "past_due"
+    event = _send(
+        app, clock, "subscription_renewed",
+        when=paid + timedelta(minutes=2), order_id="ordem-3",
+    )
+    assert event.status != BillingWebhookInboxStatus.PROCESSED.value
+    depois = _subscription(factory)
+    assert depois.status == "past_due"
+    assert depois.version == antes.version
+    assert depois.current_period_end == antes.current_period_end
 
 
 def test_reembolso_cancela_a_assinatura() -> None:
