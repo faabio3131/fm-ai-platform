@@ -68,6 +68,7 @@ _V0070 = "0070_ai_franchise_budget_v1"
 _V0071 = "0071_platform_gemini_reconciliation_v1"
 _V0072 = "0072_stock_nfe_entries_v1"
 _V0073 = "0073_cash_shift_v1"
+_V0074 = "0074_kordena_ai_attendance_quota_v1"
 _TENANT = "tenant-reconciliado"
 _UNIDADE = "unidade-reconciliada"
 _LOJA = 71
@@ -296,6 +297,7 @@ def test_reconciliacao_cria_loja_mapping_atomicamente_e_retomada_chega_a_0028(
         _V0071,
         _V0072,
         _V0073,
+        _V0074,
     )
     assert run_migrations(engine) == ()
 

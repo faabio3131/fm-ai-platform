@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, Request, status
@@ -12,6 +13,7 @@ from sqlalchemy.orm import Session
 from application.administracao_proprietario import (
     AplicacaoAdministracaoProprietarioV1,
 )
+from application.kordena_cota_atendimento_ia import uso_atendimentos_ia_mes
 from core.seguranca.erros import CredenciaisInvalidas, ErroSeguranca
 from core.seguranca.permissoes import Permissao
 from http_api.auth import AuthSessionRuntime
@@ -121,6 +123,37 @@ def build_admin_dashboard_router(
                 unidades=unidades,
             )
             return _painel_out(painel)
+        except Exception as exc:  # noqa: BLE001 - boundary HTTP fail-closed
+            return _tratar_erro(exc)
+
+    @router.get("/plano/uso-atendimentos-ia", response_model=None)
+    def obter_uso_atendimentos_ia(request: Request) -> dict[str, Any] | JSONResponse:
+        """Cota do mês do Atendente IA, uso e alertas de 80% e 100% para o dono."""
+
+        try:
+            with session_factory() as session:
+                identidade = obter_identidade_operacional(
+                    request,
+                    session,
+                    auth_runtime=auth_runtime,
+                ).identidade
+                if Permissao.ADMIN_ACESSAR not in identidade.permissoes:
+                    raise PermissionError("administracao_sem_acesso")
+                _, elevado, _ = auth_runtime.admin_status(request)
+                if not elevado:
+                    raise PermissionError("seguranca.admin_step_up_exigido")
+                uso = uso_atendimentos_ia_mes(
+                    session,
+                    tenant_id=identidade.tenant_id,
+                    agora=datetime.now(UTC),
+                )
+            return {
+                "periodo": uso.periodo,
+                "cota_aplicada": uso.aplicado,
+                "limite": uso.limite,
+                "em_uso": uso.em_uso,
+                "alertas": list(uso.alertas),
+            }
         except Exception as exc:  # noqa: BLE001 - boundary HTTP fail-closed
             return _tratar_erro(exc)
 

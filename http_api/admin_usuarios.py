@@ -11,6 +11,10 @@ from pydantic import BaseModel, ConfigDict, EmailStr
 from sqlalchemy.orm import Session
 
 from application.administracao_proprietario import AplicacaoAdministracaoProprietarioV1
+from application.commercial_plan_limits import (
+    LimitePlanoExcedido,
+    resposta_limite_excedido,
+)
 from core.seguranca.erros import ErroSeguranca
 from core.seguranca.permissoes import Papel
 from http_api.admin_backoffice import contexto_backoffice
@@ -65,6 +69,8 @@ def _usuario_out(usuario: Any) -> dict[str, Any]:
 
 
 def _erro_usuario(exc: Exception) -> JSONResponse:
+    if isinstance(exc, LimitePlanoExcedido):
+        return JSONResponse(status_code=409, content=resposta_limite_excedido(exc))
     if isinstance(exc, ErroSeguranca):
         return _tratar_erro(exc)
     if isinstance(exc, PermissionError):

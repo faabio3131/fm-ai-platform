@@ -128,6 +128,9 @@ from migrations.integration_secret_vault_v1 import upgrade_integration_secret_va
 from migrations.internal_notification_recipients_v1 import (
     upgrade_internal_notification_recipients_v1,
 )
+from migrations.kordena_ai_attendance_quota_v1 import (
+    upgrade_kordena_ai_attendance_quota_v1,
+)
 from migrations.legacy_catalog_unit_scope_v1 import (
     upgrade_legacy_catalog_unit_scope_v1,
 )
@@ -455,6 +458,10 @@ DEFAULT_MIGRATIONS: tuple[Migration, ...] = (
     ),
     Migration("0072_stock_nfe_entries_v1", upgrade_stock_nfe_entries_v1),
     Migration("0073_cash_shift_v1", upgrade_cash_shift_v1),
+    Migration(
+        "0074_kordena_ai_attendance_quota_v1",
+        upgrade_kordena_ai_attendance_quota_v1,
+    ),
 )
 
 
