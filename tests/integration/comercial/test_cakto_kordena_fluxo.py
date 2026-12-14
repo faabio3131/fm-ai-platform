@@ -15,6 +15,8 @@ from sqlalchemy.pool import StaticPool
 
 from application.commercial_billing import BillingProviderAdapterRegistryV1
 from application.commercial_billing_events import AplicacaoBillingEventsV1
+from application.commercial_entitlement import AplicacaoEntitlementComercialV1
+from application.commercial_external_purchase import AplicacaoCompraExternaV1
 from core.comercial.billing import BillingCallContext, CheckoutRequest
 from core.comercial.billing_config import (
     BillingConnectionTestStatus,
@@ -25,17 +27,22 @@ from core.comercial.billing_events import BillingWebhookInboxStatus
 from core.seguranca.contexto import ContextoExecucao
 from core.seguranca.segredos import ReferenceSecretStore, SecretValue
 from infra.comercial.billing_config_orm import FMBillingProviderAccountORM
+from infra.comercial.billing_events_orm import FMBillingSubscriptionBindingORM
 from infra.comercial.billing_payload_crypto import BillingWebhookPayloadCipher
+from infra.comercial.cakto_kordena import (
+    OFERTAS_KORDENA_CAKTO_2026_12,
+    CaktoKordenaBillingProvider,
+)
 from infra.comercial.catalogo_orm import (
     FMCommercialPlanORM,
     FMCommercialPlanVersionORM,
     FMCommercialPriceORM,
 )
-from infra.comercial.cakto_kordena import (
-    OFERTAS_KORDENA_CAKTO_2026_12,
-    CaktoKordenaBillingProvider,
+from infra.comercial.modelos_orm import (
+    CommercialAuditORM,
+    FMCustomerORM,
+    FMProductAccountORM,
 )
-from infra.comercial.modelos_orm import FMCustomerORM, FMProductAccountORM
 from infra.comercial.subscription_orm import FMCommercialSubscriptionORM
 from migrations.runner import run_migrations
 
@@ -47,6 +54,17 @@ ESSENCIAL = OFERTAS_KORDENA_CAKTO_2026_12[0]
 PROFISSIONAL = OFERTAS_KORDENA_CAKTO_2026_12[2]
 CREATED = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 PLAN_VERSION = "52027e5d-71c6-4f50-93d6-f7012230b8e4"
+
+
+class _Dispatcher:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.sent: list[tuple[str, str]] = []
+        self.fail = fail
+
+    def send_purchase_access(self, *, email: str, token: str) -> None:
+        if self.fail:
+            raise RuntimeError("smtp_down")
+        self.sent.append((email, token))
 
 
 class _Clock:
@@ -68,7 +86,7 @@ def _context() -> ContextoExecucao:
     )
 
 
-def _infra():
+def _infra(*, dispatcher: _Dispatcher | None = None, direct: bool = False):
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -225,6 +243,11 @@ def _infra():
         ),
         max_attempts=2,
         retry_base_seconds=1,
+        external_purchase=(
+            AplicacaoCompraExternaV1(factory, access_dispatcher=dispatcher)
+            if direct
+            else None
+        ),
     )
     checkout = provider.create_checkout(
         request=CheckoutRequest(
@@ -363,10 +386,11 @@ def test_reembolso_cancela_a_assinatura() -> None:
     assert _subscription(factory).status == "canceled"
 
 
-def test_cancelamento_na_cakto_cancela_a_assinatura() -> None:
+def test_cancelamento_na_cakto_mantem_acesso_ate_o_fim_do_ciclo() -> None:
     factory, app, clock = _infra()
     paid = datetime.now(UTC) - timedelta(minutes=5)
     _send(app, clock, "purchase_approved", when=paid, order_id="ordem-1")
+    end_before = _aware(_subscription(factory).current_period_end)
     canceled = _send(
         app,
         clock,
@@ -376,10 +400,49 @@ def test_cancelamento_na_cakto_cancela_a_assinatura() -> None:
         canceledAt=(paid + timedelta(minutes=3)).isoformat(),
     )
     assert canceled.status == BillingWebhookInboxStatus.PROCESSED.value, canceled.last_error_code
+    sub = _subscription(factory)
+    assert sub.status == "active"
+    assert sub.cancel_at_period_end is True
+    assert _aware(sub.current_period_end) == end_before
+
+    entitlement = AplicacaoEntitlementComercialV1(factory)
+    agora = entitlement.avaliar_local(tenant_id="tenant-1", product_account_id="conta-1")
+    assert agora.allowed
+    depois_do_ciclo = entitlement.avaliar_local(
+        tenant_id="tenant-1",
+        product_account_id="conta-1",
+        agora=end_before + timedelta(minutes=10),
+    )
+    assert not depois_do_ciclo.allowed
+
+    # Reembolso depois do cancelamento corta o acesso na hora.
+    refund = _send(
+        app,
+        clock,
+        "refund",
+        when=paid,
+        order_id="ordem-1",
+        refundedAt=(paid + timedelta(minutes=4)).isoformat(),
+        status="refunded",
+    )
+    assert refund.status == BillingWebhookInboxStatus.PROCESSED.value, refund.last_error_code
     assert _subscription(factory).status == "canceled"
+    assert not entitlement.avaliar_local(
+        tenant_id="tenant-1", product_account_id="conta-1"
+    ).allowed
 
 
-def test_compra_de_outro_plano_ou_outro_email_nao_mexe_na_assinatura() -> None:
+def test_primeiro_periodo_tem_um_dia_de_folga_para_a_renovacao() -> None:
+    factory, app, clock = _infra()
+    paid = datetime.now(UTC) - timedelta(minutes=5)
+    _send(app, clock, "purchase_approved", when=paid, order_id="ordem-1")
+    sub = _subscription(factory)
+    days = (_aware(sub.current_period_end) - _aware(sub.current_period_start)).days
+    assert days in {29, 30, 31, 32}
+    assert _aware(sub.current_period_end) - _aware(sub.current_period_start) > timedelta(days=28, hours=23)
+
+
+def test_sem_compra_direta_ligada_outro_plano_ou_email_vai_para_revisao() -> None:
     factory, app, clock = _infra()
     paid = datetime.now(UTC) - timedelta(minutes=5)
     other_plan = _send(
@@ -408,7 +471,7 @@ def test_compra_de_outro_plano_ou_outro_email_nao_mexe_na_assinatura() -> None:
 
 
 def test_assinatura_forjada_e_rejeitada_sem_efeito() -> None:
-    factory, app, clock = _infra()
+    factory, app, _clock = _infra()
     body = json.dumps(
         {
             "secret": "forjado",
@@ -429,3 +492,168 @@ def test_assinatura_forjada_e_rejeitada_sem_efeito() -> None:
     )
     assert inbox.status == BillingWebhookInboxStatus.REJECTED.value
     assert _subscription(factory).status == "pending"
+
+
+NOVO_EMAIL = "novo@cliente.com"
+
+
+def _binding_ref(factory, subscription_id: str) -> list[str]:
+    with factory() as session:
+        return list(
+            session.scalars(
+                select(FMBillingSubscriptionBindingORM.external_subscription_ref).where(
+                    FMBillingSubscriptionBindingORM.subscription_id == subscription_id
+                )
+            ).all()
+        )
+
+
+def _subscription_by_email(factory, email: str) -> FMCommercialSubscriptionORM:
+    with factory() as session:
+        customer = session.scalar(
+            select(FMCustomerORM).where(FMCustomerORM.primary_contact_email == email)
+        )
+        assert customer is not None, "conta não criada"
+        row = session.scalar(
+            select(FMCommercialSubscriptionORM).where(
+                FMCommercialSubscriptionORM.fm_customer_id == customer.fm_customer_id
+            )
+        )
+        assert row is not None
+        return row
+
+
+def _audits(factory, action: str) -> int:
+    with factory() as session:
+        return len(
+            session.scalars(
+                select(CommercialAuditORM).where(CommercialAuditORM.action == action)
+            ).all()
+        )
+
+
+def test_compra_direta_sem_conta_cria_conta_ativa_e_manda_acesso_uma_vez() -> None:
+    dispatcher = _Dispatcher()
+    factory, app, clock = _infra(dispatcher=dispatcher, direct=True)
+    paid = datetime.now(UTC) - timedelta(minutes=5)
+    inbox = _send(
+        app,
+        clock,
+        "purchase_approved",
+        when=paid,
+        order_id="ordem-nova",
+        email="Novo@Cliente.com",
+        customer={"name": "Cantina Nova", "email": "Novo@Cliente.com", "phone": "11999990000"},
+    )
+    assert inbox.status == BillingWebhookInboxStatus.PROCESSED.value, inbox.last_error_code
+    sub = _subscription_by_email(factory, NOVO_EMAIL)
+    assert sub.status == "active"
+    assert sub.plan_code == ESSENCIAL.plan_code
+    assert sub.price_id == ESSENCIAL.price_id
+    assert _binding_ref(factory, sub.subscription_id)
+    assert [email for email, _ in dispatcher.sent] == [NOVO_EMAIL]
+    assert dispatcher.sent[0][1]
+
+    again = _send(
+        app,
+        clock,
+        "purchase_approved",
+        when=paid,
+        order_id="ordem-nova",
+        email="Novo@Cliente.com",
+        customer={"name": "Cantina Nova", "email": "Novo@Cliente.com", "phone": "11999990000"},
+    )
+    assert again.status == BillingWebhookInboxStatus.PROCESSED.value
+    assert len(dispatcher.sent) == 1
+    assert _subscription_by_email(factory, NOVO_EMAIL).version == sub.version
+    # A compra existente do outro cliente segue intacta.
+    assert _subscription(factory).status == "pending"
+
+
+def test_compra_direta_renova_e_cancela_pela_mesma_assinatura() -> None:
+    factory, app, clock = _infra(dispatcher=_Dispatcher(), direct=True)
+    paid = datetime.now(UTC) - timedelta(minutes=10)
+    _send(app, clock, "purchase_approved", when=paid, order_id="ordem-nova", email=NOVO_EMAIL)
+    first = _subscription_by_email(factory, NOVO_EMAIL)
+    renewed = _send(
+        app,
+        clock,
+        "subscription_renewed",
+        when=paid + timedelta(minutes=1),
+        order_id="ordem-renova",
+        email=NOVO_EMAIL,
+    )
+    assert renewed.status == BillingWebhookInboxStatus.PROCESSED.value, renewed.last_error_code
+    assert _aware(_subscription_by_email(factory, NOVO_EMAIL).current_period_end) > _aware(
+        first.current_period_end
+    )
+    canceled = _send(
+        app,
+        clock,
+        "subscription_canceled",
+        when=paid,
+        order_id="ordem-nova",
+        email=NOVO_EMAIL,
+        canceledAt=(paid + timedelta(minutes=2)).isoformat(),
+    )
+    assert canceled.status == BillingWebhookInboxStatus.PROCESSED.value, canceled.last_error_code
+    sub = _subscription_by_email(factory, NOVO_EMAIL)
+    assert sub.status == "active"
+    assert sub.cancel_at_period_end is True
+
+
+def test_segunda_compra_do_mesmo_email_com_plano_ativo_vai_para_revisao() -> None:
+    dispatcher = _Dispatcher()
+    factory, app, clock = _infra(dispatcher=dispatcher, direct=True)
+    paid = datetime.now(UTC) - timedelta(minutes=5)
+    _send(app, clock, "purchase_approved", when=paid, order_id="ordem-nova", email=NOVO_EMAIL)
+    before = _subscription_by_email(factory, NOVO_EMAIL)
+    other = _send(
+        app,
+        clock,
+        "purchase_approved",
+        when=paid + timedelta(minutes=1),
+        order_id="ordem-outra",
+        email=NOVO_EMAIL,
+        product_id=PROFISSIONAL.cakto_product_id,
+    )
+    assert other.status == BillingWebhookInboxStatus.DEAD_LETTER.value
+    after = _subscription_by_email(factory, NOVO_EMAIL)
+    assert after.version == before.version
+    assert after.plan_code == ESSENCIAL.plan_code
+    assert len(dispatcher.sent) == 1
+
+
+def test_falha_no_email_nao_desfaz_a_compra() -> None:
+    factory, app, clock = _infra(dispatcher=_Dispatcher(fail=True), direct=True)
+    paid = datetime.now(UTC) - timedelta(minutes=5)
+    inbox = _send(app, clock, "purchase_approved", when=paid, order_id="ordem-nova", email=NOVO_EMAIL)
+    assert inbox.status == BillingWebhookInboxStatus.PROCESSED.value, inbox.last_error_code
+    assert _subscription_by_email(factory, NOVO_EMAIL).status == "active"
+    assert _audits(factory, "commercial.external_purchase.access_email_failed") == 1
+
+
+def test_renovacao_sem_vinculo_nao_cria_conta() -> None:
+    dispatcher = _Dispatcher()
+    factory, app, clock = _infra(dispatcher=dispatcher, direct=True)
+    inbox = _send(
+        app,
+        clock,
+        "subscription_renewed",
+        when=datetime.now(UTC) - timedelta(minutes=5),
+        order_id="ordem-solta",
+        email=NOVO_EMAIL,
+    )
+    assert inbox.status in {
+        BillingWebhookInboxStatus.FAILED_RETRYABLE.value,
+        BillingWebhookInboxStatus.DEAD_LETTER.value,
+    }
+    assert "binding" in (inbox.last_error_code or "")
+    assert dispatcher.sent == []
+    with factory() as session:
+        assert (
+            session.scalar(
+                select(FMCustomerORM).where(FMCustomerORM.primary_contact_email == NOVO_EMAIL)
+            )
+            is None
+        )

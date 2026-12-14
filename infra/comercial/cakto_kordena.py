@@ -28,7 +28,7 @@ import os
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import urlencode, urlsplit
@@ -46,6 +46,7 @@ from core.comercial.billing import (
     BillingWebhookInvalid,
     CheckoutRequest,
     CheckoutResult,
+    ExternalPurchaseClaim,
     ProviderSubscriptionReference,
     WebhookVerificationResult,
 )
@@ -261,7 +262,16 @@ class _RegraEvento:
     rank: int
     timestamp_fields: tuple[str, ...]
     with_period: bool = False
+    # Cancelamento pedido pelo cliente: o acesso segue até o fim do ciclo
+    # pago (decisão do Fábio, 14/12/2026). Reembolso e chargeback cortam na hora.
+    cancel_at_period_end: bool = False
+    # Folga no fim do primeiro período para a renovação da Cakto chegar sem
+    # bloquear o acesso por algumas horas. A renovação encadeia a partir do
+    # fim vigente, então a folga não se acumula ciclo a ciclo.
+    tolerance_days: int = 0
 
+
+TOLERANCIA_RENOVACAO_DIAS = 1
 
 # rank desempata eventos com o mesmo horário: a ordem de processamento usa
 # provider_sequence = milissegundos * 10 + rank, então uma renovação nunca é
@@ -273,6 +283,7 @@ _EVENTOS: dict[str, _RegraEvento] = {
         1,
         ("paidAt", "createdAt"),
         with_period=True,
+        tolerance_days=TOLERANCIA_RENOVACAO_DIAS,
     ),
     "subscription_renewed": _RegraEvento(
         BillingCanonicalEventType.SUBSCRIPTION_RENEWED,
@@ -311,6 +322,7 @@ _EVENTOS: dict[str, _RegraEvento] = {
         BillingCanonicalEventType.SUBSCRIPTION_CANCELED,
         6,
         ("canceledAt", "createdAt"),
+        cancel_at_period_end=True,
     ),
     "refund": _RegraEvento(
         BillingCanonicalEventType.SUBSCRIPTION_CANCELED,
@@ -560,7 +572,9 @@ class CaktoKordenaBillingProvider:
         period_start = period_end = None
         if regra.with_period:
             period_start = occurred_at
-            period_end = _add_months(occurred_at, oferta.period_months)
+            period_end = _add_months(occurred_at, oferta.period_months) + timedelta(
+                days=regra.tolerance_days
+            )
 
         amount = order.get("amount")
         try:
@@ -590,7 +604,48 @@ class CaktoKordenaBillingProvider:
                 "price_id": oferta.price_id,
                 "amount": amount_safe,
                 "payment_method": str(order.get("paymentMethod") or "")[:32],
+                "cancel_at_period_end": regra.cancel_at_period_end,
             },
+        )
+
+    def extract_purchase_claim(self, *, payload: bytes) -> ExternalPurchaseClaim | None:
+        """Dados do comprador de uma compra aprovada feita direto na Cakto.
+
+        Só a compra aprovada pode criar conta e assinatura; os demais eventos
+        dependem de uma assinatura já vinculada.
+        """
+
+        envelope = _parse_body(payload)
+        if str(envelope.get("event") or "").strip() != "purchase_approved":
+            return None
+        order = self._order(envelope)
+        product = order.get("product")
+        product_id = (
+            str(product.get("id") or "").strip() if isinstance(product, Mapping) else ""
+        )
+        oferta = self._by_product.get(product_id)
+        if oferta is None:
+            raise BillingValidationError("cakto_produto_nao_cadastrado")
+        customer = order.get("customer")
+        if not isinstance(customer, Mapping):
+            raise BillingValidationError("cakto_email_comprador_ausente")
+        email = str(customer.get("email") or "").strip().casefold()
+        if not email or "@" not in email:
+            raise BillingValidationError("cakto_email_comprador_ausente")
+        name = " ".join(str(customer.get("name") or "").split())[:255] or None
+        phone = " ".join(str(customer.get("phone") or "").split())[:64] or None
+        return ExternalPurchaseClaim(
+            provider_code=self.provider_code,
+            buyer_email=email,
+            buyer_name=name,
+            buyer_phone=phone,
+            plan_code=oferta.plan_code,
+            price_id=oferta.price_id,
+            external_subscription_ref=referencia_assinatura_cakto(
+                price_id=oferta.price_id,
+                email=email,
+            ),
+            external_customer_ref=f"cakto-email:{_email_digest(email)}",
         )
 
 
@@ -598,6 +653,7 @@ __all__ = [
     "EVENTOS_CAKTO_SUPORTADOS",
     "OFERTAS_KORDENA_CAKTO_2026_12",
     "PROVIDER_CODE",
+    "TOLERANCIA_RENOVACAO_DIAS",
     "CaktoKordenaBillingProvider",
     "OfertaCaktoKordena",
     "carregar_ofertas_cakto",

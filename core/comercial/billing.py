@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from core.comercial.billing_events import NormalizedBillingEvent
 from core.comercial.erros import DadoComercialInvalido
@@ -254,6 +254,33 @@ class WebhookVerificationResult:
     valid: bool
     event_id: str | None
     event_type: str | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExternalPurchaseClaim:
+    """Compra paga direto no checkout do provider, sem conta interna prévia.
+
+    Só providers que vendem por link próprio (o cliente paga antes de ter
+    conta) expõem ``extract_purchase_claim``. A aplicação usa estes dados para
+    criar ou localizar a conta e a assinatura pendente antes de aplicar o
+    evento canônico de ativação.
+    """
+
+    provider_code: str
+    buyer_email: str
+    buyer_name: str | None
+    buyer_phone: str | None
+    plan_code: str
+    price_id: str
+    external_subscription_ref: str
+    external_customer_ref: str | None
+
+
+@runtime_checkable
+class BillingPurchaseClaimProvider(Protocol):
+    def extract_purchase_claim(
+        self, *, payload: bytes
+    ) -> ExternalPurchaseClaim | None: ...
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -222,11 +222,11 @@ def _normalize(body: bytes):
     )
 
 
-def test_compra_aprovada_ativa_com_periodo_mensal() -> None:
+def test_compra_aprovada_ativa_com_periodo_mensal_e_um_dia_de_folga() -> None:
     event = _normalize(_body())
     assert event.canonical_event_type == BillingCanonicalEventType.SUBSCRIPTION_ACTIVE
     assert event.period_start == datetime(2026, 12, 14, 15, 1, tzinfo=UTC)
-    assert event.period_end == datetime(2027, 1, 14, 15, 1, tzinfo=UTC)
+    assert event.period_end == datetime(2027, 1, 15, 15, 1, tzinfo=UTC)
     assert event.external_subscription_ref == referencia_assinatura_cakto(
         price_id=ESSENCIAL_MENSAL.price_id, email="dono@restaurante.com"
     )
@@ -236,7 +236,7 @@ def test_compra_aprovada_ativa_com_periodo_mensal() -> None:
 
 def test_compra_anual_ganha_doze_meses() -> None:
     event = _normalize(_body(product_id=REDE_ANUAL.cakto_product_id))
-    assert event.period_end == datetime(2027, 12, 14, 15, 1, tzinfo=UTC)
+    assert event.period_end == datetime(2027, 12, 15, 15, 1, tzinfo=UTC)
     assert event.metadata_safe["plan_code"] == "KORDENA_PLAN_D"
 
 
@@ -315,3 +315,45 @@ def test_operacoes_de_api_nao_suportadas_falham_fechado() -> None:
     assert result.ok
     with pytest.raises(BillingValidationError):
         provider.test_connection(context=CTX, credential=_cred("  "))
+
+
+def test_renovacao_nao_ganha_folga_extra() -> None:
+    event = _normalize(_body("subscription_renewed"))
+    assert event.period_end == datetime(2027, 1, 14, 15, 1, tzinfo=UTC)
+
+
+def test_cancelamento_vale_no_fim_do_ciclo_e_reembolso_na_hora() -> None:
+    cancel = _normalize(_body("subscription_canceled", extra={"canceledAt": "2026-12-20T10:00:00Z"}))
+    refund = _normalize(_body("refund", extra={"refundedAt": "2026-12-15T10:00:00Z"}))
+    chargeback = _normalize(_body("chargeback"))
+    assert cancel.metadata_safe["cancel_at_period_end"] is True
+    assert refund.metadata_safe["cancel_at_period_end"] is False
+    assert chargeback.metadata_safe["cancel_at_period_end"] is False
+
+
+def test_compra_aprovada_vira_pedido_de_conta_com_dados_do_comprador() -> None:
+    body = _body(
+        extra={"customer": {"name": " Cantina  Nova ", "email": " Novo@Cliente.com ", "phone": "11 99999-0000"}}
+    )
+    claim = _provider().extract_purchase_claim(payload=body)
+    assert claim is not None
+    assert claim.provider_code == "CAKTO"
+    assert claim.buyer_email == "novo@cliente.com"
+    assert claim.buyer_name == "Cantina Nova"
+    assert claim.buyer_phone == "11 99999-0000"
+    assert claim.plan_code == ESSENCIAL_MENSAL.plan_code
+    assert claim.price_id == ESSENCIAL_MENSAL.price_id
+    assert claim.external_subscription_ref == referencia_assinatura_cakto(
+        price_id=ESSENCIAL_MENSAL.price_id, email="novo@cliente.com"
+    )
+    assert claim.external_customer_ref and "novo@cliente.com" not in claim.external_customer_ref
+
+
+def test_so_compra_aprovada_abre_conta_e_sem_email_falha() -> None:
+    provider = _provider()
+    assert provider.extract_purchase_claim(payload=_body("subscription_renewed")) is None
+    assert provider.extract_purchase_claim(payload=_body("refund")) is None
+    with pytest.raises(BillingValidationError):
+        provider.extract_purchase_claim(payload=_body(email=""))
+    with pytest.raises(BillingValidationError):
+        provider.extract_purchase_claim(payload=_body(product_id="produto-de-outro-negocio"))
