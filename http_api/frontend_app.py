@@ -64,6 +64,7 @@ from http_api.operational_auth import obter_identidade_operacional
 from http_api.pagamentos_web import build_pagamentos_web_router
 from http_api.public_legal import build_public_legal_router
 from http_api.public_signup import VerificationDispatcher, build_public_signup_router
+from infra.comercial.cakto_kordena import CaktoKordenaBillingProvider
 from infra.comercial.mercado_pago_subscriptions import (
     MercadoPagoSubscriptionsBillingProvider,
 )
@@ -169,6 +170,7 @@ def build_frontend_http_app(
                 ).strip()
                 or None,
             ),
+            CaktoKordenaBillingProvider(),
         )
     )
 

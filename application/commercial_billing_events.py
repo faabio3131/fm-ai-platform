@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
@@ -173,6 +173,28 @@ def _event_from_payload(payload: dict[str, object]) -> NormalizedBillingEvent:
         period_end=dt("period_end"),
         metadata_safe=metadata_safe,
     )
+
+
+def _renewal_period(
+    *,
+    current_period_end: datetime | None,
+    period_start: datetime,
+    period_end: datetime,
+) -> tuple[datetime, datetime]:
+    """Renovação paga antes do fim do período não perde dias.
+
+    Providers podem cobrar a renovação alguns dias antes do fim do período
+    vigente. O novo período começa no fim do atual e mantém a duração paga.
+    """
+
+    if current_period_end is None:
+        return period_start, period_end
+    end_atual = current_period_end
+    if end_atual.tzinfo is None or end_atual.utcoffset() is None:
+        end_atual = end_atual.replace(tzinfo=UTC)
+    if period_start >= end_atual:
+        return period_start, period_end
+    return end_atual, end_atual + (period_end - period_start)
 
 
 def _canonical_provider_transaction_status(value: str) -> BillingTransactionStatus:
@@ -1059,12 +1081,30 @@ class AplicacaoBillingEventsV1:
                 raise DadoComercialInvalido(
                     "billing_subscription_renewal_period_required"
                 )
+            expected_version = current.version
+            if current.status in {
+                EstadoAssinatura.PAST_DUE,
+                EstadoAssinatura.SUSPENDED,
+            }:
+                # Renovação paga encerra o atraso: volta a ACTIVE antes de
+                # estender o período.
+                reativada = self._subscription.reativar(
+                    contexto=contexto,
+                    subscription_id=subscription_id,
+                    expected_version=current.version,
+                )
+                expected_version = reativada.version
+            period_start, period_end = _renewal_period(
+                current_period_end=current.current_period_end,
+                period_start=event.period_start,
+                period_end=event.period_end,
+            )
             self._subscription.renovar(
                 contexto=contexto,
                 subscription_id=subscription_id,
-                expected_version=current.version,
-                current_period_start=event.period_start,
-                current_period_end=event.period_end,
+                expected_version=expected_version,
+                current_period_start=period_start,
+                current_period_end=period_end,
             )
             return
         raise DadoComercialInvalido("billing_subscription_event_unsupported")
