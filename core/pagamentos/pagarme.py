@@ -333,6 +333,7 @@ class AdapterPagarMe:
         after = self.consultar_cobranca(
             charge_id=charge_id, expected_order_code=expected_order_code,
         )
+        delta: Dinheiro | None
         if after.valor_estornado_total is not None:
             delta = after.valor_estornado_total - valor_ja_estornado
         elif after.status == "refunded" and amount == available:
