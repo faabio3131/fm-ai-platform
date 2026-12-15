@@ -693,3 +693,95 @@ def test_renovacao_sem_vinculo_nao_cria_conta() -> None:
             )
             is None
         )
+
+
+def _estado(factory) -> tuple[str, datetime, datetime, int]:
+    sub = _subscription(factory)
+    return (
+        sub.status,
+        _aware(sub.current_period_start),
+        _aware(sub.current_period_end),
+        sub.version,
+    )
+
+
+def test_renovacao_aceita_avanca_uma_vez_mesmo_com_reenvio() -> None:
+    factory, app, clock = _infra()
+    paid = datetime.now(UTC) - timedelta(minutes=5)
+    _send(app, clock, "purchase_approved", when=paid, order_id="ordem-1")
+    _, _, fim_antes, versao_antes = _estado(factory)
+
+    renovada = paid + timedelta(minutes=1)
+    primeira = _send(
+        app, clock, "subscription_renewed", when=renovada, order_id="ordem-2"
+    )
+    assert primeira.status == BillingWebhookInboxStatus.PROCESSED.value, (
+        primeira.last_error_code
+    )
+    depois = _estado(factory)
+    assert depois[0] == "active"
+    assert depois[1] == fim_antes
+    assert depois[3] == versao_antes + 1
+
+    reenvio = _send(
+        app, clock, "subscription_renewed", when=renovada, order_id="ordem-2"
+    )
+    assert reenvio.status == BillingWebhookInboxStatus.PROCESSED.value
+    assert _estado(factory) == depois
+    assert _audits(factory, "commercial.subscription.renewed") == 1
+
+
+def test_renovacao_rejeitada_depois_do_reembolso_nao_muda_nada() -> None:
+    factory, app, clock = _infra()
+    paid = datetime.now(UTC) - timedelta(minutes=5)
+    _send(app, clock, "purchase_approved", when=paid, order_id="ordem-1")
+    refund = _send(
+        app,
+        clock,
+        "refund",
+        when=paid,
+        order_id="ordem-1",
+        refundedAt=(paid + timedelta(minutes=1)).isoformat(),
+        status="refunded",
+    )
+    assert refund.status == BillingWebhookInboxStatus.PROCESSED.value
+    antes = _estado(factory)
+    assert antes[0] == "canceled"
+
+    renovada = _send(
+        app,
+        clock,
+        "subscription_renewed",
+        when=paid + timedelta(minutes=2),
+        order_id="ordem-2",
+    )
+    assert renovada.status != BillingWebhookInboxStatus.PROCESSED.value
+    assert _estado(factory) == antes
+    assert _audits(factory, "commercial.subscription.renewed") == 0
+
+
+def test_chargeback_corta_o_acesso_na_hora() -> None:
+    factory, app, clock = _infra()
+    paid = datetime.now(UTC) - timedelta(minutes=5)
+    _send(app, clock, "purchase_approved", when=paid, order_id="ordem-1")
+    entitlement = AplicacaoEntitlementComercialV1(factory)
+    assert entitlement.avaliar_local(
+        tenant_id="tenant-1", product_account_id="conta-1"
+    ).allowed
+
+    chargeback = _send(
+        app,
+        clock,
+        "chargeback",
+        when=paid,
+        order_id="ordem-1",
+        chargedbackAt=(paid + timedelta(minutes=2)).isoformat(),
+        status="chargedback",
+    )
+    assert chargeback.status == BillingWebhookInboxStatus.PROCESSED.value, (
+        chargeback.last_error_code
+    )
+    assert _subscription(factory).status == "canceled"
+    assert not entitlement.avaliar_local(
+        tenant_id="tenant-1", product_account_id="conta-1"
+    ).allowed
