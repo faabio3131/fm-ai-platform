@@ -162,14 +162,14 @@ def _context() -> ContextoExecucao:
     )
 
 
-def _infra(*, max_attempts: int = 5):
+def _infra(*, max_attempts: int = 5, expire_on_commit: bool = False):
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
     run_migrations(engine)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    factory = sessionmaker(bind=engine, expire_on_commit=expire_on_commit)
     provider = FakeBillingProviderKCA10()
     registry = BillingProviderAdapterRegistryV1((provider,))
     store = ReferenceSecretStore(
@@ -660,3 +660,44 @@ def test_reconciliation_repairs_internal_transaction_state() -> None:
         assert run.status == "repaired"
         assert run.previous_status == "failed"
         assert run.final_status == "succeeded"
+
+
+def test_webhook_com_expire_on_commit_padrao_nao_levanta_detached() -> None:
+    """Regressão do HTTP 500 em produção (15/12/2026, teste Cakto).
+
+    A factory de produção usa o padrão do SQLAlchemy
+    (expire_on_commit=True); os demais testes usam False e mascaravam o
+    DetachedInstanceError ao acessar inbox.inbox_id após o commit.
+    """
+    _, _, _, app = _infra(expire_on_commit=True)
+    payload = _payload(
+        event_id="evt-expire-on-commit",
+        canonical=BillingCanonicalEventType.PAYMENT_SUCCEEDED,
+        sequence=1,
+        transaction_ref="tx-expire-on-commit",
+        amount="12.34",
+    )
+    processed = _receive(app, payload)
+    assert processed.status == BillingWebhookInboxStatus.PROCESSED.value
+    assert processed.external_event_id == "evt-expire-on-commit"
+    assert processed.inbox_id
+
+    # Reenvio idempotente (existing) e assinatura forjada (rejected)
+    # também retornam linhas acessíveis fora da sessão.
+    duplicate = _receive(app, payload)
+    assert duplicate.status == BillingWebhookInboxStatus.PROCESSED.value
+    assert duplicate.external_event_id == "evt-expire-on-commit"
+
+    rejected = _receive(
+        app,
+        _payload(
+            event_id="evt-expire-forged",
+            canonical=BillingCanonicalEventType.PAYMENT_SUCCEEDED,
+            sequence=2,
+            transaction_ref="tx-expire-forged",
+            amount="12.34",
+        ),
+        valid=False,
+    )
+    assert rejected.status == BillingWebhookInboxStatus.REJECTED.value
+    assert rejected.external_event_id == "evt-expire-forged"
