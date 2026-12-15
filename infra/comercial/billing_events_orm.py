@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -113,7 +114,7 @@ class FMBillingWebhookInboxORM(BillingEventsBase):
         DateTime(timezone=True), nullable=False, default=_now
     )
     provider_occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    provider_sequence: Mapped[int | None] = mapped_column(Integer)
+    provider_sequence: Mapped[int | None] = mapped_column(BigInteger)
     external_subscription_ref: Mapped[str | None] = mapped_column(String(255))
     external_transaction_ref: Mapped[str | None] = mapped_column(String(255))
     subscription_id: Mapped[str | None] = mapped_column(String(64), index=True)
@@ -196,7 +197,7 @@ class FMBillingTransactionORM(BillingEventsBase):
     amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     currency: Mapped[str | None] = mapped_column(String(3))
     provider_occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    provider_sequence: Mapped[int | None] = mapped_column(Integer)
+    provider_sequence: Mapped[int | None] = mapped_column(BigInteger)
     last_external_event_id: Mapped[str | None] = mapped_column(String(255))
     reconciliation_status: Mapped[str] = mapped_column(
         String(32), nullable=False, default="not_checked"
@@ -232,7 +233,7 @@ class FMBillingEventCursorORM(BillingEventsBase):
     provider_account_id: Mapped[str] = mapped_column(String(64), nullable=False)
     provider_code: Mapped[str] = mapped_column(String(64), nullable=False)
     stream_key: Mapped[str] = mapped_column(String(320), nullable=False)
-    last_provider_sequence: Mapped[int | None] = mapped_column(Integer)
+    last_provider_sequence: Mapped[int | None] = mapped_column(BigInteger)
     last_occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_external_event_id: Mapped[str] = mapped_column(String(255), nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)

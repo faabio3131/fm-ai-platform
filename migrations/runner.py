@@ -74,6 +74,9 @@ from migrations.commercial_billing_events_v1 import upgrade_commercial_billing_e
 from migrations.commercial_billing_provider_legal_entity_v1 import (
     upgrade_commercial_billing_provider_legal_entity_v1,
 )
+from migrations.commercial_billing_sequence_bigint_v1 import (
+    upgrade_commercial_billing_sequence_bigint_v1,
+)
 from migrations.commercial_billing_transaction_identity_v1 import (
     upgrade_commercial_billing_transaction_identity_v1,
 )
@@ -464,6 +467,10 @@ DEFAULT_MIGRATIONS: tuple[Migration, ...] = (
         upgrade_kordena_ai_attendance_quota_v1,
     ),
     Migration("0075_legal_acceptances_v1", upgrade_legal_acceptances_v1),
+    Migration(
+        "0076_commercial_billing_sequence_bigint_v1",
+        upgrade_commercial_billing_sequence_bigint_v1,
+    ),
 )
 
 
