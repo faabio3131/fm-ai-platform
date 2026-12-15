@@ -140,6 +140,7 @@ from migrations.legacy_expiration_alert_integrity_v1 import (
 from migrations.legacy_schema_reconciliation_v1 import reconcile_legacy_schema_v1
 from migrations.legacy_schema_upgrade_v1 import upgrade_legacy_schema_v1
 from migrations.legacy_store_baseline_v1 import upgrade_legacy_store_baseline_v1
+from migrations.legal_acceptances_v1 import upgrade_legal_acceptances_v1
 from migrations.manifest import assert_migration_manifest, migration_fingerprint
 from migrations.marketplace_orders_web_v1 import (
     revert_marketplace_orders_web_v1,
@@ -462,6 +463,7 @@ DEFAULT_MIGRATIONS: tuple[Migration, ...] = (
         "0074_kordena_ai_attendance_quota_v1",
         upgrade_kordena_ai_attendance_quota_v1,
     ),
+    Migration("0075_legal_acceptances_v1", upgrade_legal_acceptances_v1),
 )
 
 

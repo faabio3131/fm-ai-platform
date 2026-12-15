@@ -4,6 +4,11 @@ on:
   pull_request:
     paths:
       - "application/public_signup.py"
+      - "application/legal_acceptance.py"
+      - "infra/comercial/aceite_juridico_tabelas.py"
+      - "migrations/legal_acceptances_v1.py"
+      - "http_api/legal_acceptance.py"
+      - "http_api/client_ip.py"
       - "core/comercial/legal.py"
       - "http_api/public_legal.py"
       - "http_api/public_signup.py"
@@ -15,6 +20,10 @@ on:
       - "tests/integration/comercial/test_public_signup_sqlalchemy.py"
       - "tests/api/test_public_legal_http_contract.py"
       - "tests/api/test_public_signup_http_contract.py"
+      - "tests/api/test_legal_acceptance_http_contract.py"
+      - "tests/unit/comercial/test_legal_acceptance_application.py"
+      - "tests/unit/security/test_client_ip.py"
+      - "web/src/app/layout.tsx"
       - "web/src/app/legal/**"
       - "web/src/app/signup/page.tsx"
       - "web/src/features/legal/**"
@@ -23,6 +32,7 @@ on:
       - "web/src/features/commercial/components/CommercialAccessGuard.tsx"
       - "web/src/features/shell/components/UnifiedAppShell.tsx"
       - "web/tests/kca06-signup.test.mjs"
+      - "web/tests/legal-aceite-primeiro-acesso.test.mjs"
       - ".github/workflows/kordena-legal-acceptance-v1.yml"
   workflow_dispatch:
 
@@ -52,19 +62,19 @@ jobs:
 
       - name: Compile legal and signup surfaces
         run: |
-          python -m compileall -q application/public_signup.py core/comercial/legal.py http_api/public_legal.py http_api/public_signup.py http_api/frontend_app.py scripts/kca16_full_commercial_e2e.py
+          python -m compileall -q application/legal_acceptance.py infra/comercial/aceite_juridico_tabelas.py migrations/legal_acceptances_v1.py http_api/legal_acceptance.py http_api/client_ip.py application/public_signup.py core/comercial/legal.py http_api/public_legal.py http_api/public_signup.py http_api/frontend_app.py scripts/kca16_full_commercial_e2e.py
 
       - name: Ruff legal and signup surfaces
         run: |
-          ruff check application/public_signup.py core/comercial/legal.py http_api/public_legal.py http_api/public_signup.py tests/unit/comercial/test_legal_documents.py tests/integration/comercial/test_public_signup_sqlalchemy.py tests/api/test_public_legal_http_contract.py tests/api/test_public_signup_http_contract.py
+          ruff check application/legal_acceptance.py infra/comercial/aceite_juridico_tabelas.py migrations/legal_acceptances_v1.py http_api/legal_acceptance.py http_api/client_ip.py tests/api/test_legal_acceptance_http_contract.py tests/unit/comercial/test_legal_acceptance_application.py tests/unit/security/test_client_ip.py application/public_signup.py core/comercial/legal.py http_api/public_legal.py http_api/public_signup.py tests/unit/comercial/test_legal_documents.py tests/integration/comercial/test_public_signup_sqlalchemy.py tests/api/test_public_legal_http_contract.py tests/api/test_public_signup_http_contract.py
 
       - name: Mypy legal and signup surfaces
         run: |
-          mypy application/public_signup.py core/comercial/legal.py http_api/public_legal.py http_api/public_signup.py --follow-imports=skip
+          mypy application/legal_acceptance.py infra/comercial/aceite_juridico_tabelas.py migrations/legal_acceptances_v1.py http_api/legal_acceptance.py http_api/client_ip.py application/public_signup.py core/comercial/legal.py http_api/public_legal.py http_api/public_signup.py --follow-imports=skip
 
       - name: Legal targeted tests
         run: |
-          pytest -q             tests/unit/comercial/test_legal_documents.py             tests/integration/comercial/test_public_signup_sqlalchemy.py             tests/api/test_public_legal_http_contract.py             tests/api/test_public_signup_http_contract.py
+          pytest -q             tests/unit/comercial/test_legal_documents.py             tests/integration/comercial/test_public_signup_sqlalchemy.py             tests/api/test_public_legal_http_contract.py             tests/api/test_public_signup_http_contract.py             tests/api/test_legal_acceptance_http_contract.py             tests/unit/comercial/test_legal_acceptance_application.py             tests/unit/security/test_client_ip.py
 
       - name: Full Python regression
         run: pytest -q
@@ -87,7 +97,7 @@ jobs:
 
       - name: Legal Web contract
         working-directory: web
-        run: node --test tests/kca06-signup.test.mjs
+        run: node --test tests/kca06-signup.test.mjs tests/legal-aceite-primeiro-acesso.test.mjs
 
       - name: Next production build
         working-directory: web

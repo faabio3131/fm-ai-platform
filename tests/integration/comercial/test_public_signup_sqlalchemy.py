@@ -123,12 +123,16 @@ def test_signup_persiste_trilha_juridica_versionada_e_consentimento_separado() -
         "commercial.legal.acknowledged",
         "commercial.legal.incorporated",
     }
-    assert {row.metadata_safe["document_type"] for row in legal_rows} == {
-        "terms",
-        "privacy",
-        "dpa",
+    assert {
+        row.metadata_safe["document_type"]: row.metadata_safe["document_version"]
+        for row in legal_rows
+    } == {
+        "terms": "1.1",
+        "privacy": "1.1",
+        "dpa": "1.0",
+        "refund": "1.0",
+        "cookies": "1.0",
     }
-    assert all(row.metadata_safe["document_version"] == "1.0" for row in legal_rows)
     assert all(len(row.metadata_safe["document_sha256"]) == 64 for row in legal_rows)
     assert all(row.timestamp is not None for row in legal_rows)
 

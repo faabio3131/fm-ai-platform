@@ -22,6 +22,7 @@ from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
 from application.commercial_access import AplicacaoAcessoComercialV1
 from application.commercial_billing import BillingProviderAdapterRegistryV1
+from application.legal_acceptance import AplicacaoAceiteJuridicoV1
 from core.comercial.billing_config import BillingEnvironment
 from core.runtime import build_engine, load_runtime_settings
 from core.runtime.config import RuntimeEnvironment, RuntimeSettings
@@ -59,6 +60,10 @@ from http_api.fmcc_platform_integrations import (
 )
 from http_api.garcom_web import build_garcom_web_router
 from http_api.gerente_ia_web import build_gerente_ia_web_router
+from http_api.legal_acceptance import (
+    build_legal_acceptance_router,
+    legal_acceptance_enforced,
+)
 from http_api.marketplaces_web import build_marketplaces_web_router
 from http_api.operational_auth import obter_identidade_operacional
 from http_api.pagamentos_web import build_pagamentos_web_router
@@ -206,6 +211,72 @@ def build_frontend_http_app(
             if str(exc) != "transactional_email_runtime_not_configured":
                 raise
 
+    legal_acceptance_app = AplicacaoAceiteJuridicoV1(session_factory)
+    # Desligado por padrão: só liga (FM_LEGAL_ACCEPTANCE_ENFORCEMENT=1) depois
+    # que os textos forem revisados por advogado e publicados.
+    legal_gate_enabled = legal_acceptance_enforced()
+
+    @app.middleware("http")
+    async def legal_acceptance_gate(request: Request, call_next):
+        # Quem administra a conta aceita os documentos jurídicos vigentes
+        # antes de usar a operação. Vale só para sessão web: integrações por
+        # credencial técnica não representam uma pessoa aceitando termos.
+        if not legal_gate_enabled or not request.url.path.startswith("/v1/"):
+            return await call_next(request)
+        if request.url.path.startswith(
+            (
+                "/v1/auth",
+                "/v1/public",
+                "/v1/legal",
+                "/v1/commercial",
+                "/v1/admin/commercial",
+                "/v1/control-plane",
+            )
+        ):
+            return await call_next(request)
+        try:
+            identidade = auth_runtime.resolver_identidade(request)
+            if identidade is None:
+                return await call_next(request)
+            situacao = legal_acceptance_app.situacao(identidade)
+        except ErroSeguranca:
+            return await call_next(request)
+        except (
+            OperationalError,
+            InterfaceError,
+            DisconnectionError,
+            SQLAlchemyTimeoutError,
+        ) as exc:
+            correlation_id = uuid4().hex
+            _LOGGER.error(
+                "legal_gate.database_unavailable correlation_id=%s error_type=%s",
+                correlation_id,
+                type(exc).__name__,
+            )
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={
+                    "erro": "legal_gate.database_temporarily_unavailable",
+                    "correlation_id": correlation_id,
+                },
+                headers={
+                    "Retry-After": "1",
+                    "X-Correlation-ID": correlation_id,
+                },
+            )
+        if situacao.blocked:
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={
+                    "erro": "legal_acceptance_required",
+                    "pending": [
+                        documento.document_type.value
+                        for documento in situacao.pending
+                    ],
+                },
+            )
+        return await call_next(request)
+
     @app.middleware("http")
     async def commercial_access_gate(request: Request, call_next):
         if not gate_enabled or not request.url.path.startswith("/v1/"):
@@ -315,6 +386,13 @@ def build_frontend_http_app(
         )
     )
     app.include_router(build_public_legal_router())
+    app.include_router(
+        build_legal_acceptance_router(
+            session_factory=session_factory,
+            auth_runtime=auth_runtime,
+            enforced=legal_gate_enabled,
+        )
+    )
     app.include_router(
         build_public_signup_router(
             session_factory=session_factory,

@@ -14,12 +14,15 @@ def test_public_legal_lista_versoes_ativas() -> None:
     response = _client().get("/v1/public/legal/documents")
     assert response.status_code == 200
     documents = response.json()["documents"]
-    assert {document["document_type"] for document in documents} == {
-        "terms",
-        "privacy",
-        "dpa",
+    assert {
+        document["document_type"]: document["version"] for document in documents
+    } == {
+        "terms": "1.1",
+        "privacy": "1.1",
+        "dpa": "1.0",
+        "refund": "1.0",
+        "cookies": "1.0",
     }
-    assert all(document["version"] == "1.0" for document in documents)
     assert all(len(document["sha256"]) == 64 for document in documents)
 
 
@@ -27,7 +30,7 @@ def test_public_legal_entrega_conteudo_exato_para_leitura() -> None:
     response = _client().get("/v1/public/legal/documents/terms")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["version"] == "1.0"
+    assert payload["version"] == "1.1"
     assert payload["public_path"] == "/legal/termos"
     assert payload["content"].startswith("# TERMOS DE USO DO KORDENA")
 
@@ -35,3 +38,14 @@ def test_public_legal_entrega_conteudo_exato_para_leitura() -> None:
 def test_public_legal_rejeita_tipo_desconhecido() -> None:
     response = _client().get("/v1/public/legal/documents/desconhecido")
     assert response.status_code == 404
+
+
+def test_public_legal_entrega_reembolso_e_cookies() -> None:
+    client = _client()
+    refund = client.get("/v1/public/legal/documents/refund").json()
+    assert refund["public_path"] == "/legal/reembolso"
+    assert refund["acceptance_action"] == "accepted"
+    assert refund["content"].startswith("# POLÍTICA DE REEMBOLSO E CANCELAMENTO")
+    cookies = client.get("/v1/public/legal/documents/cookies").json()
+    assert cookies["public_path"] == "/legal/cookies"
+    assert cookies["acceptance_action"] == "acknowledged"
