@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
-from datetime import datetime, timedelta, timezone
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Protocol
 from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
@@ -19,7 +20,9 @@ from application.commercial_subscription import AplicacaoSubscriptionComercialV1
 from core.comercial.billing import (
     BillingCallContext,
     BillingProviderError,
+    BillingPurchaseClaimProvider,
     BillingTransaction,
+    ExternalPurchaseClaim,
     WebhookVerificationResult,
 )
 from core.comercial.billing_config import (
@@ -66,6 +69,19 @@ from infra.comercial.subscription_sqlalchemy import (
 from infra.seguranca.segredos_sqlalchemy import EncryptedSQLAlchemySecretStore
 
 
+class ExternalPurchaseProvisioner(Protocol):
+    """Cria ou localiza a conta de uma compra paga direto no checkout."""
+
+    def provisionar(
+        self,
+        *,
+        contexto: ContextoExecucao,
+        provider_account_id: str,
+        claim: ExternalPurchaseClaim,
+        registrar_binding: Callable[..., str],
+    ) -> str: ...
+
+
 class BillingBindingPending(RuntimeError):
     pass
 
@@ -75,7 +91,7 @@ class BillingRetryableProcessingError(RuntimeError):
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _actor(contexto: ContextoExecucao) -> str:
@@ -175,6 +191,28 @@ def _event_from_payload(payload: dict[str, object]) -> NormalizedBillingEvent:
     )
 
 
+def _renewal_period(
+    *,
+    current_period_end: datetime | None,
+    period_start: datetime,
+    period_end: datetime,
+) -> tuple[datetime, datetime]:
+    """Renovação paga antes do fim do período não perde dias.
+
+    Providers podem cobrar a renovação alguns dias antes do fim do período
+    vigente. O novo período começa no fim do atual e mantém a duração paga.
+    """
+
+    if current_period_end is None:
+        return period_start, period_end
+    end_atual = current_period_end
+    if end_atual.tzinfo is None or end_atual.utcoffset() is None:
+        end_atual = end_atual.replace(tzinfo=UTC)
+    if period_start >= end_atual:
+        return period_start, period_end
+    return end_atual, end_atual + (period_end - period_start)
+
+
 def _canonical_provider_transaction_status(value: str) -> BillingTransactionStatus:
     normalized = value.strip().casefold()
     try:
@@ -195,6 +233,7 @@ class AplicacaoBillingEventsV1:
         payload_cipher: BillingWebhookPayloadCipher | None = None,
         max_attempts: int = 5,
         retry_base_seconds: int = 5,
+        external_purchase: ExternalPurchaseProvisioner | None = None,
     ) -> None:
         if max_attempts < 1 or max_attempts > 20:
             raise ValueError("billing_max_attempts_invalido")
@@ -209,6 +248,7 @@ class AplicacaoBillingEventsV1:
         self._max_attempts = max_attempts
         self._retry_base_seconds = retry_base_seconds
         self._subscription = AplicacaoSubscriptionComercialV1(session_factory)
+        self._external_purchase = external_purchase
 
     def _payload_cipher(self) -> BillingWebhookPayloadCipher:
         if self._payload_cipher_override is not None:
@@ -747,6 +787,11 @@ class AplicacaoBillingEventsV1:
                     "billing_normalized_payload_missing"
                 )
             event = _event_from_payload(dict(inbox.normalized_payload))
+            self._vincular_compra_externa(
+                contexto=contexto,
+                inbox=inbox,
+                event=event,
+            )
             with self._session_factory() as session:
                 subscription_id = self._resolve_subscription_id(
                     session=session,
@@ -837,6 +882,53 @@ class AplicacaoBillingEventsV1:
                 error_code=type(exc).__name__,
                 retryable=False,
             )
+
+    def _vincular_compra_externa(
+        self,
+        *,
+        contexto: ContextoExecucao,
+        inbox: FMBillingWebhookInboxORM,
+        event: NormalizedBillingEvent,
+    ) -> None:
+        """Compra paga direto no checkout, sem assinatura interna vinculada.
+
+        Só a ativação abre conta: renovação, atraso ou cancelamento sem
+        vínculo continuam pendentes e vão para a fila de revisão.
+        """
+        if (
+            self._external_purchase is None
+            or inbox.subscription_id
+            or event.canonical_event_type
+            != BillingCanonicalEventType.SUBSCRIPTION_ACTIVE
+            or not event.external_subscription_ref
+        ):
+            return
+        with self._session_factory() as session:
+            binding = RepositorioBillingEventsSQLAlchemy(
+                session
+            ).obter_binding_por_external(
+                provider_account_id=inbox.provider_account_id,
+                external_subscription_ref=event.external_subscription_ref,
+            )
+        if binding is not None:
+            return
+        provider = self._adapter_registry.resolve(inbox.provider_code)
+        if not isinstance(provider, BillingPurchaseClaimProvider):
+            return
+        if not inbox.payload_ciphertext:
+            return
+        payload = self._payload_cipher().decrypt(inbox.payload_ciphertext)
+        claim = provider.extract_purchase_claim(payload=payload)
+        if claim is None:
+            return
+        if claim.external_subscription_ref != event.external_subscription_ref:
+            raise DadoComercialInvalido("external_purchase_ref_mismatch")
+        self._external_purchase.provisionar(
+            contexto=contexto,
+            provider_account_id=inbox.provider_account_id,
+            claim=claim,
+            registrar_binding=self.registrar_subscription_binding,
+        )
 
     def _apply_transaction_event(
         self,
@@ -1047,6 +1139,22 @@ class AplicacaoBillingEventsV1:
             )
             return
         if event_type == BillingCanonicalEventType.SUBSCRIPTION_CANCELED:
+            if current.status == EstadoAssinatura.CANCELED:
+                return
+            if (
+                bool((event.metadata_safe or {}).get("cancel_at_period_end"))
+                and current.status == EstadoAssinatura.ACTIVE
+                and current.current_period_end is not None
+                and current.current_period_end > _now()
+            ):
+                # Cancelamento pedido pelo cliente: o acesso segue até o fim
+                # do ciclo pago e acaba sozinho quando o período vence.
+                self._subscription.agendar_cancelamento_fim_periodo(
+                    contexto=contexto,
+                    subscription_id=subscription_id,
+                    expected_version=current.version,
+                )
+                return
             self._subscription.cancelar(
                 contexto=contexto,
                 subscription_id=subscription_id,
@@ -1059,12 +1167,30 @@ class AplicacaoBillingEventsV1:
                 raise DadoComercialInvalido(
                     "billing_subscription_renewal_period_required"
                 )
+            expected_version = current.version
+            if current.status in {
+                EstadoAssinatura.PAST_DUE,
+                EstadoAssinatura.SUSPENDED,
+            }:
+                # Renovação paga encerra o atraso: volta a ACTIVE antes de
+                # estender o período.
+                reativada = self._subscription.reativar(
+                    contexto=contexto,
+                    subscription_id=subscription_id,
+                    expected_version=current.version,
+                )
+                expected_version = reativada.version
+            period_start, period_end = _renewal_period(
+                current_period_end=current.current_period_end,
+                period_start=event.period_start,
+                period_end=event.period_end,
+            )
             self._subscription.renovar(
                 contexto=contexto,
                 subscription_id=subscription_id,
-                expected_version=current.version,
-                current_period_start=event.period_start,
-                current_period_end=event.period_end,
+                expected_version=expected_version,
+                current_period_start=period_start,
+                current_period_end=period_end,
             )
             return
         raise DadoComercialInvalido("billing_subscription_event_unsupported")

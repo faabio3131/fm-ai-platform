@@ -173,6 +173,20 @@ def build_smtp_verification_dispatcher_from_env(
         secret_store=secret_store,
     )
 
+_PURCHASE_ACCESS_SUBJECT = "Seu acesso ao Kordena está pronto"
+
+
+def _purchase_access_text(link: str) -> str:
+    return (
+        "Obrigado pela sua compra. Seu plano do Kordena já está ativo.\n\n"
+        "Para entrar pela primeira vez, crie sua senha neste link:\n"
+        f"{link}\n\n"
+        "O link vale por 2 horas e só pode ser usado uma vez. Depois disso, "
+        "use \"Esqueci minha senha\" na tela de login com o e-mail desta compra.\n"
+        "Se você não fez esta compra, ignore esta mensagem e fale com o suporte."
+    )
+
+
 class SMTPPasswordRecoveryDispatcher:
     """Envio SMTP para redefinição de senha e aviso de segurança."""
 
@@ -225,6 +239,19 @@ class SMTPPasswordRecoveryDispatcher:
             f"{link}\n\n"
             "Este link expira em 30 minutos e só pode ser usado uma vez.\n"
             "Se você não solicitou a redefinição, ignore esta mensagem."
+        )
+        self._send(message)
+
+    def send_purchase_access(self, *, email: str, token: str) -> None:
+        recipient = email.strip().casefold()
+        if not recipient or "@" not in recipient:
+            raise ValueError("transactional_email_recipient_invalid")
+        message = EmailMessage()
+        message["Subject"] = _PURCHASE_ACCESS_SUBJECT
+        message["From"] = self._config.from_email
+        message["To"] = recipient
+        message.set_content(
+            _purchase_access_text(self.password_reset_url(token=token))
         )
         self._send(message)
 
@@ -435,6 +462,13 @@ class BrevoHTTPPasswordRecoveryDispatcher(_BrevoHTTPDispatcherBase):
                 "Este link expira em 30 minutos e só pode ser usado uma vez.\n"
                 "Se você não solicitou a redefinição, ignore esta mensagem."
             ),
+        )
+
+    def send_purchase_access(self, *, email: str, token: str) -> None:
+        self._send(
+            email=email,
+            subject=_PURCHASE_ACCESS_SUBJECT,
+            text_content=_purchase_access_text(self.password_reset_url(token=token)),
         )
 
     def send_password_changed(self, *, email: str) -> None:

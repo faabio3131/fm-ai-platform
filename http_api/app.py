@@ -6,7 +6,7 @@ import base64
 import json
 from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, cast
 
@@ -220,6 +220,11 @@ def build_http_app(
             session_factory=session_factory,
             adapter_registry=commercial_billing_adapter_registry,
             fallback_secret_store=secret_store,
+            purchase_access_dispatcher=(
+                password_recovery_dispatcher
+                if hasattr(password_recovery_dispatcher, "send_purchase_access")
+                else None
+            ),
         )
     )
 
@@ -242,7 +247,7 @@ def build_http_app(
             tenant_id=tenant_id,
             unidade_id=unidade_id,
             correlation_id=correlation_id,
-            solicitado_em=datetime.now(timezone.utc),
+            solicitado_em=datetime.now(UTC),
         )
 
     @app.get(
@@ -513,7 +518,7 @@ def build_http_app(
             tenant_id=resultado.pagamento.tenant_id,
             unidade_id=resultado.pagamento.unidade_id,
             correlation_id=resultado.pagamento.correlation_id,
-            solicitado_em=datetime.now(timezone.utc),
+            solicitado_em=datetime.now(UTC),
         )
         notificar_status_assistente_best_effort(
             session_factory=session_factory,

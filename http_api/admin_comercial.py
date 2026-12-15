@@ -19,6 +19,10 @@ from application.commercial_billing import BillingProviderAdapterRegistryV1
 from application.commercial_billing_config import AplicacaoBillingConfigurationV1
 from application.commercial_billing_events import AplicacaoBillingEventsV1
 from application.commercial_catalog import AplicacaoCatalogoComercialV1
+from application.commercial_external_purchase import (
+    AplicacaoCompraExternaV1,
+    PurchaseAccessDispatcher,
+)
 from core.comercial.billing_config import (
     BillingEnvironment,
     BillingLegalEntityType,
@@ -442,6 +446,7 @@ def build_admin_comercial_router(
     auth_runtime: AuthSessionRuntime,
     billing_adapter_registry: BillingProviderAdapterRegistryV1 | None = None,
     billing_secret_store: SecretStore | None = None,
+    purchase_access_dispatcher: PurchaseAccessDispatcher | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/v1/admin/commercial", tags=["admin-commercial"])
     app = AplicacaoCommercialRegistryV1(session_factory)
@@ -457,6 +462,12 @@ def build_admin_comercial_router(
         session_factory,
         adapter_registry=billing_registry,
         fallback_secret_store=billing_secrets,
+        # Reprocessar uma compra direta da fila também cria a conta e manda
+        # o acesso, como no webhook.
+        external_purchase=AplicacaoCompraExternaV1(
+            session_factory,
+            access_dispatcher=purchase_access_dispatcher,
+        ),
     )
 
     def contexto(request: Request):

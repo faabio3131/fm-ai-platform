@@ -64,10 +64,12 @@ from http_api.operational_auth import obter_identidade_operacional
 from http_api.pagamentos_web import build_pagamentos_web_router
 from http_api.public_legal import build_public_legal_router
 from http_api.public_signup import VerificationDispatcher, build_public_signup_router
+from infra.comercial.cakto_kordena import CaktoKordenaBillingProvider
 from infra.comercial.mercado_pago_subscriptions import (
     MercadoPagoSubscriptionsBillingProvider,
 )
 from infra.comercial.transactional_email import (
+    build_password_recovery_dispatcher_from_env,
     build_verification_dispatcher_from_env,
 )
 from infra.fiscal.nfcore_bridge_runtime import create_nfcore_fiscal_gateway
@@ -169,6 +171,7 @@ def build_frontend_http_app(
                 ).strip()
                 or None,
             ),
+            CaktoKordenaBillingProvider(),
         )
     )
 
@@ -325,7 +328,6 @@ def build_frontend_http_app(
     for router_builder in (
         build_admin_auditoria_router,
         build_admin_backoffice_router,
-        build_admin_comercial_router,
         build_admin_configuracao_router,
         build_admin_impressao_router,
         build_admin_integracoes_router,
@@ -349,6 +351,18 @@ def build_frontend_http_app(
                 auth_runtime=auth_runtime,
             )
         )
+    app.include_router(
+        build_admin_comercial_router(
+            session_factory=session_factory,
+            auth_runtime=auth_runtime,
+            billing_adapter_registry=billing_adapter_registry,
+            billing_secret_store=secret_store,
+            purchase_access_dispatcher=build_password_recovery_dispatcher_from_env(
+                secret_store=secret_store,
+                required=False,
+            ),
+        )
+    )
     app.include_router(
         build_admin_fiscal_router(
             session_factory=session_factory,

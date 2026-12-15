@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request, status
 from fastapi.responses import JSONResponse
@@ -11,6 +11,10 @@ from sqlalchemy.orm import Session
 
 from application.commercial_billing import BillingProviderAdapterRegistryV1
 from application.commercial_billing_events import AplicacaoBillingEventsV1
+from application.commercial_external_purchase import (
+    AplicacaoCompraExternaV1,
+    PurchaseAccessDispatcher,
+)
 from core.comercial.billing import BillingProviderError
 from core.comercial.billing_events import BillingWebhookInboxStatus
 from core.comercial.erros import (
@@ -33,6 +37,7 @@ def build_commercial_billing_webhook_router(
     adapter_registry: BillingProviderAdapterRegistryV1 | None = None,
     fallback_secret_store: SecretStore | None = None,
     payload_cipher: BillingWebhookPayloadCipher | None = None,
+    purchase_access_dispatcher: PurchaseAccessDispatcher | None = None,
 ) -> APIRouter:
     router = APIRouter(
         prefix="/v1/commercial/billing",
@@ -43,6 +48,10 @@ def build_commercial_billing_webhook_router(
         adapter_registry=adapter_registry or BillingProviderAdapterRegistryV1(),
         fallback_secret_store=fallback_secret_store or ReferenceSecretStore(),
         payload_cipher=payload_cipher,
+        external_purchase=AplicacaoCompraExternaV1(
+            session_factory,
+            access_dispatcher=purchase_access_dispatcher,
+        ),
     )
 
     @router.post(
@@ -70,7 +79,7 @@ def build_commercial_billing_webhook_router(
             tenant_id="fm-commercial-platform",
             unidade_id="billing",
             correlation_id=correlation_id,
-            solicitado_em=datetime.now(timezone.utc),
+            solicitado_em=datetime.now(UTC),
         )
         try:
             inbox = app.receber_webhook(
