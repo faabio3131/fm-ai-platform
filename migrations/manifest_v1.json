@@ -284,6 +284,10 @@
     {
       "version": "0073_cash_shift_v1",
       "sha256": "696da3420b2d414e5ca922025c97ee5063300c8580931c47fd76e91789797ab6"
+    },
+    {
+      "version": "0074_kordena_ai_attendance_quota_v1",
+      "sha256": "0e6118fd8dc923d63043182a81451a98bf50f2792c8edcf738b0582d3865d5fc"
     }
   ]
 }
