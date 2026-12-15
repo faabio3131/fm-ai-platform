@@ -6,7 +6,8 @@ from decimal import Decimal
 
 import pytest
 from cryptography.fernet import Fernet
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import BigInteger, create_engine, func, select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -34,6 +35,7 @@ from core.seguranca.contexto import ContextoExecucao
 from core.seguranca.segredos import ReferenceSecretStore, SecretValue
 from infra.comercial.billing_config_orm import FMBillingProviderAccountORM
 from infra.comercial.billing_events_orm import (
+    FMBillingEventCursorORM,
     FMBillingReconciliationRunORM,
     FMBillingSubscriptionBindingORM,
     FMBillingTransactionORM,
@@ -701,3 +703,65 @@ def test_webhook_com_expire_on_commit_padrao_nao_levanta_detached() -> None:
     )
     assert rejected.status == BillingWebhookInboxStatus.REJECTED.value
     assert rejected.external_event_id == "evt-expire-forged"
+
+
+def test_provider_sequence_realista_cakto_cabe_em_bigint() -> None:
+    """Regressão do HTTP 500 em produção (15/12/2026, compra Cakto de R$ 5).
+
+    A Cakto gera provider_sequence = milissegundos_epoch * 10 + rank
+    (~1,8e13), acima do INTEGER de 32 bits do PostgreSQL
+    (NumericValueOutOfRange). O SQLite dos testes usa inteiros de 64 bits,
+    então o round-trip abaixo sozinho NÃO reproduz o overflow: quem prova
+    a correção é a asserção de tipo BigInteger compilado para BIGINT no
+    dialeto PostgreSQL, somada à migration 0076 que altera as colunas já
+    existentes. O round-trip garante que inbox, ledger e cursor aceitam e
+    devolvem o valor realista de ponta a ponta.
+    """
+    sequencia = 17973675627562
+    assert sequencia > 2_147_483_647
+
+    colunas = (
+        FMBillingWebhookInboxORM.__table__.c.provider_sequence,
+        FMBillingTransactionORM.__table__.c.provider_sequence,
+        FMBillingEventCursorORM.__table__.c.last_provider_sequence,
+    )
+    for coluna in colunas:
+        assert isinstance(coluna.type, BigInteger)
+        assert coluna.type.compile(dialect=postgresql.dialect()) == "BIGINT"
+
+    _, factory, _, app = _infra()
+    processed = _receive(
+        app,
+        _payload(
+            event_id="evt-sequencia-bigint",
+            canonical=BillingCanonicalEventType.PAYMENT_SUCCEEDED,
+            sequence=sequencia,
+            transaction_ref="tx-sequencia-bigint",
+            amount="5.00",
+        ),
+    )
+    assert processed.status == BillingWebhookInboxStatus.PROCESSED.value
+    assert processed.provider_sequence == sequencia
+
+    with factory() as session:
+        inbox = session.scalar(
+            select(FMBillingWebhookInboxORM).where(
+                FMBillingWebhookInboxORM.external_event_id
+                == "evt-sequencia-bigint"
+            )
+        )
+        assert inbox is not None
+        assert inbox.provider_sequence == sequencia
+
+        tx = session.scalar(
+            select(FMBillingTransactionORM).where(
+                FMBillingTransactionORM.external_transaction_ref
+                == "tx-sequencia-bigint"
+            )
+        )
+        assert tx is not None
+        assert tx.provider_sequence == sequencia
+
+        cursor = session.scalar(select(FMBillingEventCursorORM))
+        assert cursor is not None
+        assert cursor.last_provider_sequence == sequencia

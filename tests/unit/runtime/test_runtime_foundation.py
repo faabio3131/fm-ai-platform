@@ -100,6 +100,7 @@ _EXPECTED_MIGRATIONS = (
     "0073_cash_shift_v1",
     "0074_kordena_ai_attendance_quota_v1",
     "0075_legal_acceptances_v1",
+    "0076_commercial_billing_sequence_bigint_v1",
 )
 
 
@@ -294,6 +295,7 @@ def test_password_recovery_history_accepts_google_then_billing_migrations(
         "0073_cash_shift_v1",
         "0074_kordena_ai_attendance_quota_v1",
         "0075_legal_acceptances_v1",
+        "0076_commercial_billing_sequence_bigint_v1",
     )
 
     assert run_migrations(engine) == (
@@ -307,6 +309,7 @@ def test_password_recovery_history_accepts_google_then_billing_migrations(
         "0073_cash_shift_v1",
         "0074_kordena_ai_attendance_quota_v1",
         "0075_legal_acceptances_v1",
+        "0076_commercial_billing_sequence_bigint_v1",
     )
     assert pending_versions(engine) == ()
 
