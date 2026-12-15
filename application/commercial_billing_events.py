@@ -102,6 +102,20 @@ def _body_hash(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _detach_row(session, row):
+    """Materializa os atributos e desanexa a linha antes do commit.
+
+    A factory de produção usa o padrão do SQLAlchemy
+    (``expire_on_commit=True``): sem isto, qualquer acesso a atributo após
+    o fechamento da sessão levanta ``DetachedInstanceError`` e o ingress
+    do webhook responde HTTP 500 (provado em produção em 15/12/2026).
+    """
+    for column in row.__table__.columns:
+        getattr(row, column.key)
+    session.expunge(row)
+    return row
+
+
 def _safe_code(value: str, *, fallback: str) -> str:
     code = value.strip()[:128]
     if (
@@ -479,7 +493,7 @@ class AplicacaoBillingEventsV1:
                     raise ConflitoIdempotenciaComercial(
                         "billing_webhook_replay_body_conflict"
                     )
-                return existing
+                return _detach_row(session, existing)
 
             instante = _now()
             inbox = repo.adicionar_inbox(
@@ -530,9 +544,11 @@ class AplicacaoBillingEventsV1:
                 )
             )
 
+            inbox_id = inbox.inbox_id
+
         return self.processar_inbox(
             contexto=contexto,
-            inbox_id=inbox.inbox_id,
+            inbox_id=inbox_id,
         )
 
     def _persist_rejected(
@@ -557,7 +573,7 @@ class AplicacaoBillingEventsV1:
                     raise ConflitoIdempotenciaComercial(
                         "billing_webhook_replay_body_conflict"
                     )
-                return existing
+                return _detach_row(session, existing)
             instante = _now()
             row = repo.adicionar_inbox(
                 FMBillingWebhookInboxORM(
@@ -605,7 +621,7 @@ class AplicacaoBillingEventsV1:
                     instante=instante,
                 )
             )
-            return row
+            return _detach_row(session, row)
 
     def _resolve_subscription_id(
         self,
@@ -667,18 +683,21 @@ class AplicacaoBillingEventsV1:
                 BillingWebhookInboxStatus.IGNORED_OUT_OF_ORDER.value,
                 BillingWebhookInboxStatus.REJECTED.value,
             }:
-                return inbox
+                return _detach_row(session, inbox)
             if inbox.status == BillingWebhookInboxStatus.DEAD_LETTER.value:
                 raise DadoComercialInvalido("billing_webhook_dead_letter_requires_replay")
-            return repo.atualizar_inbox(
-                inbox_id=inbox.inbox_id,
-                expected_version=inbox.version,
-                values={
-                    "status": BillingWebhookInboxStatus.PROCESSING.value,
-                    "attempts": inbox.attempts + 1,
-                    "next_retry_at": None,
-                    "last_error_code": None,
-                },
+            return _detach_row(
+                session,
+                repo.atualizar_inbox(
+                    inbox_id=inbox.inbox_id,
+                    expected_version=inbox.version,
+                    values={
+                        "status": BillingWebhookInboxStatus.PROCESSING.value,
+                        "attempts": inbox.attempts + 1,
+                        "next_retry_at": None,
+                        "last_error_code": None,
+                    },
+                ),
             )
 
     def _ensure_normalized(
@@ -748,19 +767,22 @@ class AplicacaoBillingEventsV1:
                 raise RegistroComercialNaoEncontrado(
                     "billing_webhook_not_found"
                 )
-            return repo.atualizar_inbox(
-                inbox_id=current.inbox_id,
-                expected_version=current.version,
-                values={
-                    "canonical_event_type": normalized.canonical_event_type.value,
-                    "provider_occurred_at": normalized.occurred_at,
-                    "provider_sequence": normalized.provider_sequence,
-                    "external_subscription_ref": normalized.external_subscription_ref,
-                    "external_transaction_ref": normalized.external_transaction_ref,
-                    "subscription_id": subscription_id,
-                    "normalized_payload": _event_payload(normalized),
-                    "correlation_id": contexto.correlation_id,
-                },
+            return _detach_row(
+                session,
+                repo.atualizar_inbox(
+                    inbox_id=current.inbox_id,
+                    expected_version=current.version,
+                    values={
+                        "canonical_event_type": normalized.canonical_event_type.value,
+                        "provider_occurred_at": normalized.occurred_at,
+                        "provider_sequence": normalized.provider_sequence,
+                        "external_subscription_ref": normalized.external_subscription_ref,
+                        "external_transaction_ref": normalized.external_transaction_ref,
+                        "subscription_id": subscription_id,
+                        "normalized_payload": _event_payload(normalized),
+                        "correlation_id": contexto.correlation_id,
+                    },
+                ),
             )
 
     def processar_inbox(
@@ -1222,7 +1244,7 @@ class AplicacaoBillingEventsV1:
                     instante=instante,
                 )
             )
-            return updated
+            return _detach_row(session, updated)
 
     def _finalize_processed(
         self,
@@ -1289,7 +1311,7 @@ class AplicacaoBillingEventsV1:
                             instante=instante,
                         )
                     )
-                    return ignored
+                    return _detach_row(session, ignored)
                 repo.atualizar_cursor(
                     cursor_id=cursor.cursor_id,
                     expected_version=cursor.version,
@@ -1327,7 +1349,7 @@ class AplicacaoBillingEventsV1:
                     instante=instante,
                 )
             )
-            return updated
+            return _detach_row(session, updated)
 
     def _falhar_inbox(
         self,
@@ -1392,13 +1414,14 @@ class AplicacaoBillingEventsV1:
                     instante=instante,
                 )
             )
-            return updated
+            return _detach_row(session, updated)
 
     def obter_inbox(self, *, inbox_id: str) -> FMBillingWebhookInboxORM:
         with self._session_factory() as session:
-            row = RepositorioBillingEventsSQLAlchemy(session).obter_inbox(
+            found = RepositorioBillingEventsSQLAlchemy(session).obter_inbox(
                 inbox_id.strip()
             )
+            row = _detach_row(session, found) if found is not None else None
         if row is None:
             raise RegistroComercialNaoEncontrado("billing_webhook_not_found")
         return row
@@ -1412,17 +1435,19 @@ class AplicacaoBillingEventsV1:
         if limit < 1 or limit > 500:
             raise DadoComercialInvalido("billing_inbox_limit_invalido")
         with self._session_factory() as session:
-            return RepositorioBillingEventsSQLAlchemy(
+            rows = RepositorioBillingEventsSQLAlchemy(
                 session
             ).listar_inbox_por_status(status=status.value, limit=limit)
+            return tuple(_detach_row(session, row) for row in rows)
 
     def obter_transacao(
         self, *, billing_transaction_id: str
     ) -> FMBillingTransactionORM:
         with self._session_factory() as session:
-            row = RepositorioBillingEventsSQLAlchemy(session).obter_transacao(
+            found = RepositorioBillingEventsSQLAlchemy(session).obter_transacao(
                 billing_transaction_id.strip()
             )
+            row = _detach_row(session, found) if found is not None else None
         if row is None:
             raise RegistroComercialNaoEncontrado("billing_transaction_not_found")
         return row
@@ -1474,6 +1499,7 @@ class AplicacaoBillingEventsV1:
                     "causation_id": current.inbox_id,
                 },
             )
+            reset_id = reset.inbox_id
             RepositorioComercialSQLAlchemy(session).adicionar_auditoria(
                 self._audit(
                     contexto=contexto,
@@ -1491,7 +1517,7 @@ class AplicacaoBillingEventsV1:
             )
         return self.processar_inbox(
             contexto=contexto,
-            inbox_id=reset.inbox_id,
+            inbox_id=reset_id,
         )
 
     def reconciliar_transacao(
@@ -1670,4 +1696,4 @@ class AplicacaoBillingEventsV1:
                     instante=instante,
                 )
             )
-            return updated
+            return _detach_row(session, updated)
