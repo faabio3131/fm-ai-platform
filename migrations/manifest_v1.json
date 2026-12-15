@@ -288,6 +288,10 @@
     {
       "version": "0074_kordena_ai_attendance_quota_v1",
       "sha256": "0e6118fd8dc923d63043182a81451a98bf50f2792c8edcf738b0582d3865d5fc"
+    },
+    {
+      "version": "0075_legal_acceptances_v1",
+      "sha256": "b0c8669ea7ab5f5477ff0c6deb63724009242ba044c78cdc66e6e5471199badb"
     }
   ]
 }

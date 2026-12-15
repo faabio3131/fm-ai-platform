@@ -83,7 +83,9 @@ export default function SignupPage() {
   const terms = legalDocuments.find((document) => document.document_type === "terms");
   const privacy = legalDocuments.find((document) => document.document_type === "privacy");
   const dpa = legalDocuments.find((document) => document.document_type === "dpa");
-  const legalReady = Boolean(terms && privacy && dpa);
+  const refund = legalDocuments.find((document) => document.document_type === "refund");
+  const cookies = legalDocuments.find((document) => document.document_type === "cookies");
+  const legalReady = Boolean(terms && privacy && dpa && refund && cookies);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -284,7 +286,15 @@ export default function SignupPage() {
                     <Link className="font-semibold text-blue-300 hover:text-blue-200" href="/legal/dpa" target="_blank">
                       DPA v{dpa?.version}
                     </Link>{" "}
-                    como parte aplicável da relação empresarial, quando cabível.
+                    como parte aplicável da relação empresarial, quando cabível. Li a{" "}
+                    <Link className="font-semibold text-blue-300 hover:text-blue-200" href="/legal/reembolso" target="_blank">
+                      Política de Reembolso e Cancelamento v{refund?.version}
+                    </Link>{" "}
+                    e o{" "}
+                    <Link className="font-semibold text-blue-300 hover:text-blue-200" href="/legal/cookies" target="_blank">
+                      Aviso de Cookies v{cookies?.version}
+                    </Link>
+                    .
                   </span>
                 </label>
               ) : (

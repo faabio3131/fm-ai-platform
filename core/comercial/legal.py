@@ -21,6 +21,8 @@ class LegalDocumentType(StrEnum):
     TERMS = "terms"
     PRIVACY = "privacy"
     DPA = "dpa"
+    REFUND = "refund"
+    COOKIES = "cookies"
 
 
 class LegalAcceptanceAction(StrEnum):
@@ -62,14 +64,27 @@ class LegalDocumentSnapshot:
 
 
 _EFFECTIVE_V1 = datetime(2026, 9, 30, tzinfo=timezone.utc)
+# 15/12/2026 00:00 em São Paulo. Antes de publicar, a data deve ser revista
+# junto com o texto aprovado pelo advogado: a versão anterior expira no mesmo
+# instante em que a nova passa a valer, sem janela sem documento ativo.
+_EFFECTIVE_V1_1 = datetime(2026, 12, 15, 3, 0, tzinfo=timezone.utc)
 
 LEGAL_DOCUMENT_VERSIONS: tuple[LegalDocumentDefinition, ...] = (
     LegalDocumentDefinition(
         document_type=LegalDocumentType.TERMS,
         version="1.0",
         effective_at=_EFFECTIVE_V1,
-        expires_at=None,
+        expires_at=_EFFECTIVE_V1_1,
         repository_path="docs/legal/01_TERMOS_DE_USO_KORDENA_V1.md",
+        public_path="/legal/termos",
+        acceptance_action=LegalAcceptanceAction.ACCEPTED,
+    ),
+    LegalDocumentDefinition(
+        document_type=LegalDocumentType.TERMS,
+        version="1.1",
+        effective_at=_EFFECTIVE_V1_1,
+        expires_at=None,
+        repository_path="docs/legal/01_TERMOS_DE_USO_KORDENA_V1_1.md",
         public_path="/legal/termos",
         acceptance_action=LegalAcceptanceAction.ACCEPTED,
     ),
@@ -77,8 +92,17 @@ LEGAL_DOCUMENT_VERSIONS: tuple[LegalDocumentDefinition, ...] = (
         document_type=LegalDocumentType.PRIVACY,
         version="1.0",
         effective_at=_EFFECTIVE_V1,
-        expires_at=None,
+        expires_at=_EFFECTIVE_V1_1,
         repository_path="docs/legal/02_POLITICA_PRIVACIDADE_LGPD_KORDENA_V1.md",
+        public_path="/legal/privacidade",
+        acceptance_action=LegalAcceptanceAction.ACKNOWLEDGED,
+    ),
+    LegalDocumentDefinition(
+        document_type=LegalDocumentType.PRIVACY,
+        version="1.1",
+        effective_at=_EFFECTIVE_V1_1,
+        expires_at=None,
+        repository_path="docs/legal/02_POLITICA_PRIVACIDADE_LGPD_KORDENA_V1_1.md",
         public_path="/legal/privacidade",
         acceptance_action=LegalAcceptanceAction.ACKNOWLEDGED,
     ),
@@ -90,6 +114,24 @@ LEGAL_DOCUMENT_VERSIONS: tuple[LegalDocumentDefinition, ...] = (
         repository_path="docs/legal/03_DPA_TRATAMENTO_DADOS_KORDENA_V1.md",
         public_path="/legal/dpa",
         acceptance_action=LegalAcceptanceAction.INCORPORATED,
+    ),
+    LegalDocumentDefinition(
+        document_type=LegalDocumentType.REFUND,
+        version="1.0",
+        effective_at=_EFFECTIVE_V1_1,
+        expires_at=None,
+        repository_path="docs/legal/04_POLITICA_REEMBOLSO_CANCELAMENTO_KORDENA_V1.md",
+        public_path="/legal/reembolso",
+        acceptance_action=LegalAcceptanceAction.ACCEPTED,
+    ),
+    LegalDocumentDefinition(
+        document_type=LegalDocumentType.COOKIES,
+        version="1.0",
+        effective_at=_EFFECTIVE_V1_1,
+        expires_at=None,
+        repository_path="docs/legal/05_AVISO_COOKIES_KORDENA_V1.md",
+        public_path="/legal/cookies",
+        acceptance_action=LegalAcceptanceAction.ACKNOWLEDGED,
     ),
 )
 
@@ -129,6 +171,16 @@ def active_legal_documents(
     moment = (at or datetime.now(timezone.utc)).astimezone(timezone.utc)
     resolved: list[LegalDocumentSnapshot] = []
     for document_type in LegalDocumentType:
+        introduced = any(
+            definition.document_type is document_type
+            and moment >= definition.effective_at.astimezone(timezone.utc)
+            for definition in LEGAL_DOCUMENT_VERSIONS
+        )
+        if not introduced:
+            # Documento criado depois deste instante: não fazia parte do
+            # conjunto exigido na época. Depois de introduzido, a ausência de
+            # versão ativa falha fechado abaixo.
+            continue
         candidates = [
             definition
             for definition in LEGAL_DOCUMENT_VERSIONS

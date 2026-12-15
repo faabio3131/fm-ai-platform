@@ -15,6 +15,8 @@ const TITLES: Record<LegalDocumentType, string> = {
   terms: "Termos de Uso",
   privacy: "Política de Privacidade e LGPD",
   dpa: "Anexo de Tratamento de Dados (DPA)",
+  refund: "Política de Reembolso e Cancelamento",
+  cookies: "Aviso de Cookies",
 };
 
 export function PublicLegalDocument({

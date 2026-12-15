@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 
 import { AuthSessionGuard } from "@/features/auth/components/AuthSessionGuard";
 import { CommercialAccessGuard } from "@/features/commercial/components/CommercialAccessGuard";
+import { CookieNotice } from "@/features/legal/components/CookieNotice";
+import { LegalAcceptanceGuard } from "@/features/legal/components/LegalAcceptanceGuard";
 import { UnifiedAppShell } from "@/features/shell/components/UnifiedAppShell";
 import { THEME_BOOT_SCRIPT } from "@/components/theme/theme-boot";
 
@@ -28,10 +30,13 @@ export default function RootLayout({
       </head>
       <body>
         <AuthSessionGuard>
-          <CommercialAccessGuard>
-            <UnifiedAppShell>{children}</UnifiedAppShell>
-          </CommercialAccessGuard>
+          <LegalAcceptanceGuard>
+            <CommercialAccessGuard>
+              <UnifiedAppShell>{children}</UnifiedAppShell>
+            </CommercialAccessGuard>
+          </LegalAcceptanceGuard>
         </AuthSessionGuard>
+        <CookieNotice />
       </body>
     </html>
   );
