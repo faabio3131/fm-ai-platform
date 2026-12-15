@@ -2,7 +2,7 @@
 
 **Versão:** 1.0
 **Data de vigência:** 15 de dezembro de 2026
-**Prestadora:** FM Tecnologia
+**Prestadora:** FM Tecnologia IA
 **Canal de privacidade/LGPD:** privacidade@fmtecnologiaia.com.br
 
 ## 1. O que são cookies

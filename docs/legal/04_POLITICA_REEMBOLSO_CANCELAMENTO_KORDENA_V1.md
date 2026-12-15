@@ -2,11 +2,13 @@
 
 **Versão:** 1.0
 **Data de vigência:** 15 de dezembro de 2026
-**Prestadora:** FM Tecnologia
+**Prestadora:** FM Tecnologia IA
 **Situação cadastral:** empresa em processo de formalização empresarial
 **CNPJ:** em processo de formalização
 **Intermediadora de pagamentos:** Cakto
-**E-mail comercial:** fmtecnologia.comercial@gmail.com
+**E-mail comercial:** comercial@fmtecnologiaia.com.br
+**WhatsApp comercial:** (11) 97835-0851
+**Site:** fmtecnologiaia.com.br
 **E-mail jurídico:** juridico@fmtecnologiaia.com.br
 
 ## 1. Objetivo
@@ -15,7 +17,7 @@ Esta Política explica como cancelar a assinatura do Kordena, quando há reembol
 
 ## 2. Como a compra é feita
 
-A assinatura do Kordena é contratada no checkout da Cakto, intermediadora de pagamentos contratada pela FM Tecnologia, nos planos e periodicidades (mensal ou anual) apresentados antes do pagamento.
+A assinatura do Kordena é contratada no checkout da Cakto, intermediadora de pagamentos contratada pela FM Tecnologia IA, nos planos e periodicidades (mensal ou anual) apresentados antes do pagamento.
 
 O acesso ao plano é liberado depois que a Cakto confirma o pagamento.
 
@@ -47,7 +49,7 @@ Também haverá reembolso, total ou proporcional conforme o caso, quando:
 
 - houver cobrança em duplicidade ou em valor diferente do contratado;
 - houver cobrança depois de cancelamento já confirmado;
-- a plataforma ficar indisponível por falha atribuível à FM Tecnologia por período relevante, de forma a impedir o uso contratado, observado o que dispõem os Termos de Uso.
+- a plataforma ficar indisponível por falha atribuível à FM Tecnologia IA por período relevante, de forma a impedir o uso contratado, observado o que dispõem os Termos de Uso.
 
 Esses pedidos serão analisados em até 10 (dez) dias úteis a partir do recebimento.
 
@@ -55,11 +57,11 @@ Esses pedidos serão analisados em até 10 (dez) dias úteis a partir do recebim
 
 O pedido pode ser feito:
 
-- pelo e-mail comercial: fmtecnologia.comercial@gmail.com;
+- pelo e-mail comercial: comercial@fmtecnologiaia.com.br;
 - pelos canais de atendimento informados na plataforma;
 - pela área do comprador da Cakto, com o e-mail usado na compra.
 
-O pedido deve informar o e-mail usado na compra. A FM Tecnologia poderá pedir dados adicionais apenas para confirmar a titularidade da compra.
+O pedido deve informar o e-mail usado na compra. A FM Tecnologia IA poderá pedir dados adicionais apenas para confirmar a titularidade da compra.
 
 ## 7. Prazo para o valor voltar
 
@@ -69,13 +71,13 @@ O reembolso é solicitado à Cakto em até 5 (cinco) dias úteis da aprovação 
 - **cartão de crédito:** estorno feito pela administradora do cartão, que pode aparecer em até duas faturas seguintes;
 - **boleto:** devolução na conta bancária informada pelo Cliente.
 
-Os prazos de processamento da Cakto, dos bancos e das administradoras de cartão não são controlados pela FM Tecnologia.
+Os prazos de processamento da Cakto, dos bancos e das administradoras de cartão não são controlados pela FM Tecnologia IA.
 
 ## 8. Contestação de pagamento (chargeback)
 
 Se o pagamento for contestado junto ao banco ou à administradora do cartão, o acesso ao plano é suspenso imediatamente enquanto a contestação estiver aberta.
 
-Se a contestação for decidida a favor do Cliente, o acesso é encerrado. Se for decidida a favor da FM Tecnologia, o acesso pode ser restabelecido.
+Se a contestação for decidida a favor do Cliente, o acesso é encerrado. Se for decidida a favor da FM Tecnologia IA, o acesso pode ser restabelecido.
 
 Antes de contestar uma cobrança, o Cliente pode usar os canais do item 6, que costumam resolver o caso mais rápido.
 

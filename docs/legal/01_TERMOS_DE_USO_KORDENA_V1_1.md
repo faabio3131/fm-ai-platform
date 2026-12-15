@@ -3,11 +3,13 @@
 **Versão:** 1.1
 **Data de vigência:** 15 de dezembro de 2026
 **Versão anterior:** 1.0, de 30 de setembro de 2026
-**Prestadora:** FM Tecnologia
+**Prestadora:** FM Tecnologia IA
 **Situação cadastral:** empresa em processo de formalização empresarial
 **CNPJ:** em processo de formalização
 **Endereço empresarial:** a ser atualizado após a formalização cadastral
-**E-mail comercial:** fmtecnologia.comercial@gmail.com
+**E-mail comercial:** comercial@fmtecnologiaia.com.br
+**WhatsApp comercial:** (11) 97835-0851
+**Site:** fmtecnologiaia.com.br
 **E-mail jurídico:** juridico@fmtecnologiaia.com.br
 **Canal de privacidade/LGPD:** privacidade@fmtecnologiaia.com.br
 
@@ -30,7 +32,7 @@ Para estes Termos:
 - **Unidade:** estabelecimento, filial ou operação vinculada ao Cliente.
 - **Plano:** modalidade comercial contratada.
 - **Trial:** período de teste gratuito ou promocional disponibilizado para avaliação da plataforma.
-- **Prestadora:** FM Tecnologia, responsável pela disponibilização do Kordena.
+- **Prestadora:** FM Tecnologia IA, responsável pela disponibilização do Kordena.
 
 ## 3. Funcionalidades
 
@@ -304,6 +306,7 @@ Nas relações empresariais, eventual eleição específica de foro deverá ser 
 
 ## 23. Contato
 
-**Comercial:** fmtecnologia.comercial@gmail.com
+**Comercial:** comercial@fmtecnologiaia.com.br
+**WhatsApp comercial:** (11) 97835-0851
 **Jurídico:** juridico@fmtecnologiaia.com.br
 **Privacidade/LGPD:** privacidade@fmtecnologiaia.com.br

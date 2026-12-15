@@ -93,6 +93,6 @@ cancelamento ao fim do ciclo.
 - Confirmar no servidor que o nginx envia `X-Forwarded-For`/`X-Real-IP` e que
   o proxy está em `FM_TRUSTED_PROXY_IPS`; sem isso o IP gravado será o do
   proxy.
-- CNPJ, razão social e endereço do controlador nos textos, quando definidos.
+- Identificação da prestadora: os textos 1.1, reembolso e cookies usam o que o rodapé do site da FM mostra (nome FM Tecnologia IA, comercial@fmtecnologiaia.com.br, WhatsApp (11) 97835-0851). O rodapé não mostra CNPJ nem endereço, e o próprio site marca a identidade fiscal como pendente de verificação; esses dois campos seguem pendentes. O DPA 1.0 não foi alterado (mudaria o hash de um documento já aceito).
 - Merge, deploy e ligar o webhook da Cakto continuam dependendo do sim do
   Fábio.

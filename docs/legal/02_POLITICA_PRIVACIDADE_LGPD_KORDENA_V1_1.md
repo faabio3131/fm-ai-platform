@@ -3,11 +3,13 @@
 **Versão:** 1.1
 **Data de vigência:** 15 de dezembro de 2026
 **Versão anterior:** 1.0, de 30 de setembro de 2026
-**Responsável pela plataforma:** FM Tecnologia
+**Responsável pela plataforma:** FM Tecnologia IA
 **Situação cadastral:** empresa em processo de formalização empresarial
 **CNPJ:** em processo de formalização
 **Endereço empresarial:** a ser atualizado após a formalização cadastral
-**E-mail comercial:** fmtecnologia.comercial@gmail.com
+**E-mail comercial:** comercial@fmtecnologiaia.com.br
+**WhatsApp comercial:** (11) 97835-0851
+**Site:** fmtecnologiaia.com.br
 **E-mail jurídico:** juridico@fmtecnologiaia.com.br
 **Canal de privacidade/LGPD:** privacidade@fmtecnologiaia.com.br
 
@@ -19,11 +21,11 @@ Ela deve ser lida em conjunto com os Termos de Uso e, quando aplicável, com o A
 
 ## 2. Papéis no tratamento
 
-A posição da FM Tecnologia depende da atividade realizada.
+A posição da FM Tecnologia IA depende da atividade realizada.
 
 ### 2.1 Atuação como controladora
 
-A FM Tecnologia poderá atuar como **controladora** quando determinar as finalidades e elementos essenciais do tratamento, por exemplo em relação a:
+A FM Tecnologia IA poderá atuar como **controladora** quando determinar as finalidades e elementos essenciais do tratamento, por exemplo em relação a:
 
 - cadastro do Cliente;
 - administração da assinatura;
@@ -37,7 +39,7 @@ A FM Tecnologia poderá atuar como **controladora** quando determinar as finalid
 
 ### 2.2 Atuação como operadora
 
-Quando um Cliente empresarial utiliza o Kordena para tratar dados de funcionários, consumidores, fornecedores ou terceiros e define as respectivas finalidades, o Cliente atuará como **controlador** e a FM Tecnologia poderá atuar como **operadora**, conforme as instruções legítimas do Cliente e o DPA aplicável.
+Quando um Cliente empresarial utiliza o Kordena para tratar dados de funcionários, consumidores, fornecedores ou terceiros e define as respectivas finalidades, o Cliente atuará como **controlador** e a FM Tecnologia IA poderá atuar como **operadora**, conforme as instruções legítimas do Cliente e o DPA aplicável.
 
 ## 3. Dados que podem ser tratados
 
@@ -175,7 +177,7 @@ O Kordena não é projetado para solicitar rotineiramente dados pessoais sensív
 
 Quando o Cliente inserir dados dessa natureza, deverá possuir base legal adequada, finalidade legítima e controles compatíveis.
 
-A FM Tecnologia poderá restringir tratamentos incompatíveis com a finalidade da plataforma ou que representem risco excessivo.
+A FM Tecnologia IA poderá restringir tratamentos incompatíveis com a finalidade da plataforma ou que representem risco excessivo.
 
 ## 7. Crianças e adolescentes
 
@@ -205,11 +207,11 @@ Dados poderão também ser compartilhados para:
 - exercício regular de direitos;
 - prevenção e investigação de fraude ou incidentes.
 
-A FM Tecnologia não comercializa dados pessoais como mercadoria.
+A FM Tecnologia IA não comercializa dados pessoais como mercadoria.
 
 ## 9. Suboperadores
 
-Quando atuar como operadora, a FM Tecnologia poderá contratar suboperadores necessários à prestação dos serviços.
+Quando atuar como operadora, a FM Tecnologia IA poderá contratar suboperadores necessários à prestação dos serviços.
 
 A seleção deverá considerar segurança, confiabilidade, finalidade, confidencialidade e obrigações de proteção de dados compatíveis.
 
@@ -221,7 +223,7 @@ Quando ocorrer transferência internacional de dados pessoais, serão utilizados
 
 ## 11. Segurança
 
-A FM Tecnologia buscará adotar medidas técnicas e administrativas proporcionais ao risco, incluindo, conforme aplicável:
+A FM Tecnologia IA buscará adotar medidas técnicas e administrativas proporcionais ao risco, incluindo, conforme aplicável:
 
 - autenticação;
 - autorização;
@@ -242,7 +244,7 @@ Nenhum ambiente tecnológico elimina integralmente o risco de incidentes.
 
 ## 12. Incidentes de segurança
 
-Quando a FM Tecnologia atuar como controladora e um incidente puder acarretar risco ou dano relevante aos titulares, adotará as comunicações exigidas pela legislação e regulamentação da ANPD.
+Quando a FM Tecnologia IA atuar como controladora e um incidente puder acarretar risco ou dano relevante aos titulares, adotará as comunicações exigidas pela legislação e regulamentação da ANPD.
 
 Quando atuar como operadora, comunicará o Cliente controlador sem atraso indevido e fornecerá, conforme disponibilidade, informações necessárias para que o Cliente cumpra suas obrigações.
 
@@ -267,7 +269,7 @@ Backups poderão possuir ciclos técnicos próprios de retenção.
 
 ## 14. Direitos dos titulares
 
-Quando a FM Tecnologia atuar como controladora, o titular poderá exercer, conforme aplicável, os direitos previstos na LGPD, incluindo:
+Quando a FM Tecnologia IA atuar como controladora, o titular poderá exercer, conforme aplicável, os direitos previstos na LGPD, incluindo:
 
 - confirmação da existência de tratamento;
 - acesso;
@@ -285,7 +287,7 @@ Quando a FM Tecnologia atuar como controladora, o titular poderá exercer, confo
 
 A identidade do solicitante poderá ser verificada para prevenir acesso indevido.
 
-Quando a FM Tecnologia atuar exclusivamente como operadora, a solicitação poderá ser direcionada ao Cliente controlador.
+Quando a FM Tecnologia IA atuar exclusivamente como operadora, a solicitação poderá ser direcionada ao Cliente controlador.
 
 ## 15. Canal de privacidade
 
@@ -341,7 +343,8 @@ Alterações relevantes serão comunicadas por meios razoáveis.
 
 ## 20. Contatos
 
-**Comercial:** fmtecnologia.comercial@gmail.com
+**Comercial:** comercial@fmtecnologiaia.com.br
+**WhatsApp comercial:** (11) 97835-0851
 **Jurídico:** juridico@fmtecnologiaia.com.br
 **Privacidade/LGPD:** privacidade@fmtecnologiaia.com.br
 
