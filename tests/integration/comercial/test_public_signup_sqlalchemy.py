@@ -8,7 +8,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from application.public_signup import AplicacaoPublicSignupV1, SignupVerificationError
-from core.comercial.legal import active_legal_acceptance_claims
+from core.comercial.legal import active_legal_acceptance_claims, active_legal_documents
 from core.comercial.signup import EstadoSignup
 from core.seguranca.segredos import ReferenceSecretStore
 from infra.comercial.catalogo_orm import FMCommercialPlanORM, FMCommercialPlanVersionORM
@@ -126,13 +126,7 @@ def test_signup_persiste_trilha_juridica_versionada_e_consentimento_separado() -
     assert {
         row.metadata_safe["document_type"]: row.metadata_safe["document_version"]
         for row in legal_rows
-    } == {
-        "terms": "1.1",
-        "privacy": "1.1",
-        "dpa": "1.0",
-        "refund": "1.0",
-        "cookies": "1.0",
-    }
+    } == {d.document_type.value: d.version for d in active_legal_documents()}
     assert all(len(row.metadata_safe["document_sha256"]) == 64 for row in legal_rows)
     assert all(row.timestamp is not None for row in legal_rows)
 

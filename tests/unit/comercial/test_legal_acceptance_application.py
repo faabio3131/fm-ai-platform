@@ -95,11 +95,11 @@ def test_aceite_grava_versao_hash_ip_navegador_e_auditoria() -> None:
         ).all()
 
     assert {(r["document_type"], r["document_version"]) for r in rows} == {
-        ("terms", "1.1"),
-        ("privacy", "1.1"),
-        ("dpa", "1.0"),
-        ("refund", "1.0"),
-        ("cookies", "1.0"),
+        ("terms", "1.2"),
+        ("privacy", "1.2"),
+        ("dpa", "1.1"),
+        ("refund", "1.1"),
+        ("cookies", "1.1"),
     }
     for row in rows:
         assert row["subject_id"] == "identity-dono-1"
@@ -188,6 +188,7 @@ def test_versao_nova_volta_a_pedir_aceite() -> None:
     assert {doc.document_type.value for doc in depois.pending} == {
         "terms",
         "privacy",
+        "dpa",
         "refund",
         "cookies",
     }

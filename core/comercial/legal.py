@@ -68,6 +68,11 @@ _EFFECTIVE_V1 = datetime(2026, 9, 30, tzinfo=timezone.utc)
 # junto com o texto aprovado pelo advogado: a versão anterior expira no mesmo
 # instante em que a nova passa a valer, sem janela sem documento ativo.
 _EFFECTIVE_V1_1 = datetime(2026, 12, 15, 3, 0, tzinfo=timezone.utc)
+# 16/12/2026 00:00 em São Paulo: novas versões só com os dados cadastrais
+# reais da prestadora (razão social, CNPJ, endereço e canal LGPD), sem
+# alterar o texto das versões já publicadas/aceitas. Se o merge atrasar,
+# esta data e a dos documentos devem ser revistas juntas.
+_EFFECTIVE_DADOS_EMPRESA = datetime(2026, 12, 16, 3, 0, tzinfo=timezone.utc)
 
 LEGAL_DOCUMENT_VERSIONS: tuple[LegalDocumentDefinition, ...] = (
     LegalDocumentDefinition(
@@ -83,7 +88,7 @@ LEGAL_DOCUMENT_VERSIONS: tuple[LegalDocumentDefinition, ...] = (
         document_type=LegalDocumentType.TERMS,
         version="1.1",
         effective_at=_EFFECTIVE_V1_1,
-        expires_at=None,
+        expires_at=_EFFECTIVE_DADOS_EMPRESA,
         repository_path="docs/legal/01_TERMOS_DE_USO_KORDENA_V1_1.md",
         public_path="/legal/termos",
         acceptance_action=LegalAcceptanceAction.ACCEPTED,
@@ -101,7 +106,7 @@ LEGAL_DOCUMENT_VERSIONS: tuple[LegalDocumentDefinition, ...] = (
         document_type=LegalDocumentType.PRIVACY,
         version="1.1",
         effective_at=_EFFECTIVE_V1_1,
-        expires_at=None,
+        expires_at=_EFFECTIVE_DADOS_EMPRESA,
         repository_path="docs/legal/02_POLITICA_PRIVACIDADE_LGPD_KORDENA_V1_1.md",
         public_path="/legal/privacidade",
         acceptance_action=LegalAcceptanceAction.ACKNOWLEDGED,
@@ -110,7 +115,7 @@ LEGAL_DOCUMENT_VERSIONS: tuple[LegalDocumentDefinition, ...] = (
         document_type=LegalDocumentType.DPA,
         version="1.0",
         effective_at=_EFFECTIVE_V1,
-        expires_at=None,
+        expires_at=_EFFECTIVE_DADOS_EMPRESA,
         repository_path="docs/legal/03_DPA_TRATAMENTO_DADOS_KORDENA_V1.md",
         public_path="/legal/dpa",
         acceptance_action=LegalAcceptanceAction.INCORPORATED,
@@ -119,7 +124,7 @@ LEGAL_DOCUMENT_VERSIONS: tuple[LegalDocumentDefinition, ...] = (
         document_type=LegalDocumentType.REFUND,
         version="1.0",
         effective_at=_EFFECTIVE_V1_1,
-        expires_at=None,
+        expires_at=_EFFECTIVE_DADOS_EMPRESA,
         repository_path="docs/legal/04_POLITICA_REEMBOLSO_CANCELAMENTO_KORDENA_V1.md",
         public_path="/legal/reembolso",
         acceptance_action=LegalAcceptanceAction.ACCEPTED,
@@ -128,8 +133,53 @@ LEGAL_DOCUMENT_VERSIONS: tuple[LegalDocumentDefinition, ...] = (
         document_type=LegalDocumentType.COOKIES,
         version="1.0",
         effective_at=_EFFECTIVE_V1_1,
-        expires_at=None,
+        expires_at=_EFFECTIVE_DADOS_EMPRESA,
         repository_path="docs/legal/05_AVISO_COOKIES_KORDENA_V1.md",
+        public_path="/legal/cookies",
+        acceptance_action=LegalAcceptanceAction.ACKNOWLEDGED,
+    ),
+    LegalDocumentDefinition(
+        document_type=LegalDocumentType.TERMS,
+        version="1.2",
+        effective_at=_EFFECTIVE_DADOS_EMPRESA,
+        expires_at=None,
+        repository_path="docs/legal/01_TERMOS_DE_USO_KORDENA_V1_2.md",
+        public_path="/legal/termos",
+        acceptance_action=LegalAcceptanceAction.ACCEPTED,
+    ),
+    LegalDocumentDefinition(
+        document_type=LegalDocumentType.PRIVACY,
+        version="1.2",
+        effective_at=_EFFECTIVE_DADOS_EMPRESA,
+        expires_at=None,
+        repository_path="docs/legal/02_POLITICA_PRIVACIDADE_LGPD_KORDENA_V1_2.md",
+        public_path="/legal/privacidade",
+        acceptance_action=LegalAcceptanceAction.ACKNOWLEDGED,
+    ),
+    LegalDocumentDefinition(
+        document_type=LegalDocumentType.DPA,
+        version="1.1",
+        effective_at=_EFFECTIVE_DADOS_EMPRESA,
+        expires_at=None,
+        repository_path="docs/legal/03_DPA_TRATAMENTO_DADOS_KORDENA_V1_1.md",
+        public_path="/legal/dpa",
+        acceptance_action=LegalAcceptanceAction.INCORPORATED,
+    ),
+    LegalDocumentDefinition(
+        document_type=LegalDocumentType.REFUND,
+        version="1.1",
+        effective_at=_EFFECTIVE_DADOS_EMPRESA,
+        expires_at=None,
+        repository_path="docs/legal/04_POLITICA_REEMBOLSO_CANCELAMENTO_KORDENA_V1_1.md",
+        public_path="/legal/reembolso",
+        acceptance_action=LegalAcceptanceAction.ACCEPTED,
+    ),
+    LegalDocumentDefinition(
+        document_type=LegalDocumentType.COOKIES,
+        version="1.1",
+        effective_at=_EFFECTIVE_DADOS_EMPRESA,
+        expires_at=None,
+        repository_path="docs/legal/05_AVISO_COOKIES_KORDENA_V1_1.md",
         public_path="/legal/cookies",
         acceptance_action=LegalAcceptanceAction.ACKNOWLEDGED,
     ),

@@ -16,14 +16,14 @@ from core.comercial.legal import (
 
 
 def test_versao_vigente_expoe_cinco_documentos_com_hash_do_conteudo() -> None:
-    documents = active_legal_documents()
+    documents = active_legal_documents(at=datetime(2026, 12, 20, tzinfo=timezone.utc))
     by_type = {document.document_type.value: document for document in documents}
     assert set(by_type) == {"terms", "privacy", "dpa", "refund", "cookies"}
-    assert by_type["terms"].version == "1.1"
-    assert by_type["privacy"].version == "1.1"
-    assert by_type["dpa"].version == "1.0"
-    assert by_type["refund"].version == "1.0"
-    assert by_type["cookies"].version == "1.0"
+    assert by_type["terms"].version == "1.2"
+    assert by_type["privacy"].version == "1.2"
+    assert by_type["dpa"].version == "1.1"
+    assert by_type["refund"].version == "1.1"
+    assert by_type["cookies"].version == "1.1"
     assert all(len(document.content_sha256) == 64 for document in documents)
     assert all(document.content.startswith("#") for document in documents)
     assert {document.public_path for document in documents} == {
@@ -33,6 +33,17 @@ def test_versao_vigente_expoe_cinco_documentos_com_hash_do_conteudo() -> None:
         "/legal/reembolso",
         "/legal/cookies",
     }
+
+
+def test_versoes_vigentes_trazem_dados_cadastrais_da_prestadora() -> None:
+    documents = active_legal_documents(at=datetime(2026, 12, 20, tzinfo=timezone.utc))
+    for document in documents:
+        assert "FM TECNOLOGIA IA LTDA" in document.content
+        assert "09.107.283/0001-40" in document.content
+        assert "Avenida Angélica, 2045" in document.content
+        assert "01227-200" in document.content
+        assert "contato@fmtecnologiaia.com.br" in document.content
+        assert "em processo de formalização" not in document.content
 
 
 def test_conjunto_v1_continua_reproduzivel_antes_da_v1_1() -> None:
@@ -57,7 +68,7 @@ def test_versoes_de_um_mesmo_documento_nao_deixam_janela_nem_sobreposicao() -> N
 
 
 def test_politica_de_reembolso_traz_arrependimento_e_fim_do_ciclo() -> None:
-    by_type = {d.document_type.value: d for d in active_legal_documents()}
+    by_type = {d.document_type.value: d for d in active_legal_documents(at=datetime(2026, 12, 20, tzinfo=timezone.utc))}
     reembolso = by_type["refund"].content
     assert "7 (sete) dias corridos" in reembolso
     assert "art. 49 do Código de Defesa do Consumidor" in reembolso
@@ -69,8 +80,8 @@ def test_politica_de_reembolso_traz_arrependimento_e_fim_do_ciclo() -> None:
 
 
 def test_claim_exato_da_versao_ativa_e_aceito() -> None:
-    claims = active_legal_acceptance_claims()
-    validated = validate_legal_acceptance_claims(claims)
+    claims = active_legal_acceptance_claims(at=datetime(2026, 12, 20, tzinfo=timezone.utc))
+    validated = validate_legal_acceptance_claims(claims, at=datetime(2026, 12, 20, tzinfo=timezone.utc))
     assert len(validated) == 5
 
 
@@ -79,17 +90,17 @@ def test_claim_exato_da_versao_ativa_e_aceito() -> None:
     ("sha256", "0" * 64, "signup_legal_document_hash_invalid"),
 ])
 def test_claim_divergente_falha_fechado(field: str, value: str, error: str) -> None:
-    claims = active_legal_acceptance_claims()
+    claims = active_legal_acceptance_claims(at=datetime(2026, 12, 20, tzinfo=timezone.utc))
     claims["terms"][field] = value
     with pytest.raises(DadoComercialInvalido, match=error):
-        validate_legal_acceptance_claims(claims)
+        validate_legal_acceptance_claims(claims, at=datetime(2026, 12, 20, tzinfo=timezone.utc))
 
 
 def test_claim_incompleto_falha_fechado() -> None:
-    claims = active_legal_acceptance_claims()
+    claims = active_legal_acceptance_claims(at=datetime(2026, 12, 20, tzinfo=timezone.utc))
     claims.pop("privacy")
     with pytest.raises(DadoComercialInvalido, match="signup_legal_documents_required"):
-        validate_legal_acceptance_claims(claims)
+        validate_legal_acceptance_claims(claims, at=datetime(2026, 12, 20, tzinfo=timezone.utc))
 
 
 def test_definicao_expirada_deixa_de_ser_ativa() -> None:
