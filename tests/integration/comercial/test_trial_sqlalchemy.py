@@ -107,7 +107,7 @@ def _account(factory, *, tenant_id: str, account_class=ClasseContaComercial.TRIA
     return context, customer, account
 
 
-def test_trial_activates_for_exactly_30_days_and_projects_full_entitlement() -> None:
+def test_trial_activates_for_exactly_15_days_and_projects_full_entitlement() -> None:
     factory = _factory()
     context, customer, account = _account(factory, tenant_id="tenant-trial-a")
     app = AplicacaoTrialComercialV1(factory)
@@ -132,8 +132,8 @@ def test_trial_activates_for_exactly_30_days_and_projects_full_entitlement() -> 
     assert repeated.trial.trial_id == first.trial.trial_id
     assert first.trial.status == EstadoTrial.ACTIVE
     assert first.trial.started_at is not None
-    assert first.trial.ends_at == first.trial.started_at + timedelta(days=30)
-    assert first.trial.policy_version == "KORDENA_TRIAL_30D_V1"
+    assert first.trial.ends_at == first.trial.started_at + timedelta(days=15)
+    assert first.trial.policy_version == "KORDENA_TRIAL_15D_V1"
 
     decision = AplicacaoEntitlementComercialV1(factory).avaliar_local(
         tenant_id="tenant-trial-a",

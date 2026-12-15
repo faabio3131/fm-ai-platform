@@ -174,7 +174,7 @@ Nenhum cliente real, trial, assinatura, billing real, usuário de homologação,
 
 - Candidate funcional: `f3af1ba4aab2d16992ada5ed1fd5b35b5ad1ab10`.
 - Migration: `0055_commercial_trial_v1`.
-- Trial policy: `KORDENA_TRIAL_30D_V1` — 30 dias UTC.
+- Trial policy: `KORDENA_TRIAL_15D_V1` — 15 dias UTC (decisão do proprietário em 15/12/2026, migration 0077; antes `KORDENA_TRIAL_30D_V1`, 30 dias).
 - Trial state machine / antiabuso / idempotência / expiração: PASS.
 - Provisioning → Trial Engine → Entitlement Authority: PASS.
 - Schema baseline: 124 tabelas; SHA `a9cedb852fd163eb96bd09f7c38a09ceb4478e8c0a6807f653b5d307469c25e1`.

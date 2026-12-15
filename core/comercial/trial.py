@@ -8,8 +8,8 @@ from enum import StrEnum
 
 from core.comercial.erros import DadoComercialInvalido, TransicaoComercialInvalida
 
-TRIAL_POLICY_VERSION = "KORDENA_TRIAL_30D_V1"
-TRIAL_DURATION_DAYS = 30
+TRIAL_POLICY_VERSION = "KORDENA_TRIAL_15D_V1"
+TRIAL_DURATION_DAYS = 15
 
 
 class EstadoTrial(StrEnum):

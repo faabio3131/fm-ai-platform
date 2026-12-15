@@ -11,12 +11,12 @@ from core.comercial.trial import (
 )
 
 
-def test_trial_policy_is_exactly_30_days_in_utc() -> None:
+def test_trial_policy_is_exactly_15_days_in_utc() -> None:
     started = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)
     assert calcular_fim_trial(
         started_at=started,
         duration_days=TRIAL_DURATION_DAYS,
-    ) == started + timedelta(days=30)
+    ) == started + timedelta(days=15)
 
 
 def test_trial_rejects_naive_clock() -> None:

@@ -296,6 +296,10 @@
     {
       "version": "0076_commercial_billing_sequence_bigint_v1",
       "sha256": "10cc819d69670752d15db78b64a8fac28924cdf0345da4333b72c6b7954e34f5"
+    },
+    {
+      "version": "0077_commercial_trial_15d_v1",
+      "sha256": "0928d378461e951af6ed261e5fc465db0943956d00d04edfee65195cbf96c643"
     }
   ]
 }

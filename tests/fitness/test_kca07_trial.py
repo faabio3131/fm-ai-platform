@@ -28,5 +28,5 @@ def test_kca07_trial_migration_and_policy_are_canonical() -> None:
                 FMCommercialTrialPolicyORM.policy_version == TRIAL_POLICY_VERSION
             )
         ).mappings().one()
-    assert policy["duration_days"] == TRIAL_DURATION_DAYS == 30
+    assert policy["duration_days"] == TRIAL_DURATION_DAYS == 15
     assert policy["active"] is True
