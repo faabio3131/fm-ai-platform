@@ -5,13 +5,23 @@ from decimal import Decimal
 from threading import Barrier, Thread
 
 import pytest
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.orm import Session
 
 from core.estoque.adaptador_sqlalchemy import RepositorioLedgerSQLAlchemy
 from core.estoque.modelos import TipoMovimento
 from core.estoque.modelos_orm import StockBase
 from core.estoque.repositorios import RepositorioEstoqueEmMemoria
+from core.pagamentos.fiscal_bridge import ServicoBridgeFinanceiroFiscal
+from core.pagamentos.fiscal_bridge_sqlalchemy import (
+    RepositorioBridgeFinanceiroFiscalSQLAlchemy,
+)
+from core.pagamentos.modelos_orm import (
+    ObrigacaoPagamentoORM,
+    PagamentoORM,
+    PaymentsBase,
+    VendaFinanceiraORM,
+)
 from core.procurement.erros import (
     ConflitoProcurement,
     EstadoProcurementInvalido,
@@ -37,6 +47,9 @@ from kordena_fiscal.domain import (
 )
 from kordena_fiscal.inbound import FiscalInboundSource, parse_nfe_xml
 from kordena_fiscal.xml import AccessKeyInput, build_access_key
+from migrations.fiscal_financial_tax_bridge_v1 import (
+    upgrade_fiscal_financial_tax_bridge_v1,
+)
 from migrations.fiscal_procurement_integration_v1 import (
     upgrade_fiscal_procurement_integration_v1,
 )
@@ -128,6 +141,17 @@ def preparar(
     procurement = RepositorioProcurementEmMemoria()
     estoque = RepositorioEstoqueEmMemoria()
     servico = ServicoProcurement(repositorio=procurement, estoque=estoque)
+    cadastrar_e_aprovar(servico, execution_scope, quantidade=quantidade, total=total)
+    return servico, procurement, estoque
+
+
+def cadastrar_e_aprovar(
+    servico: ServicoProcurement,
+    execution_scope: ExecutionScope,
+    *,
+    quantidade: str,
+    total: str,
+) -> None:
     gestor = contexto(Permissao.COMPRA_APROVAR)
     servico.cadastrar_fornecedor(
         contexto=gestor,
@@ -169,7 +193,6 @@ def preparar(
         pedido_id=pedido.pedido_id,
         versao_esperada=1,
     )
-    return servico, procurement, estoque
 
 
 def item(quantidade: str = "2", valor: str = "5") -> tuple[ItemRecebido, ...]:
@@ -399,3 +422,76 @@ def test_wp031g_migration_e_repositorio_sql_sao_duraveis_e_particionados() -> No
         assert repo.fornecedor_por_documento(execution_scope, CNPJ.value) == fornecedor
 
     assert ProcurementBase.metadata.tables
+
+
+def test_compra_aprovada_recebida_e_reconhecida_uma_vez_sem_pagar() -> None:
+    """Prova conjunta dos serviços reais, com persistência e sessão nova."""
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    execution_scope = scope()
+    outro_escopo = scope(unit="unit-b")
+    outro_tenant = scope(tenant="tenant-b")
+    operador = contexto(
+        Permissao.FISCAL_COMPRAS_RECEBER, Permissao.FINANCEIRO_COMPRAS_REGISTRAR
+    )
+    StockBase.metadata.create_all(engine)
+    with engine.begin() as connection:
+        upgrade_fiscal_procurement_integration_v1(connection)
+        upgrade_fiscal_financial_tax_bridge_v1(connection)
+    PaymentsBase.metadata.create_all(
+        engine,
+        tables=[ObrigacaoPagamentoORM.__table__, PagamentoORM.__table__, VendaFinanceiraORM.__table__],
+    )
+
+    with Session(engine) as session, session.begin():
+        compras_repo = RepositorioProcurementSQLAlchemy(session)
+        estoque = RepositorioLedgerSQLAlchemy(session)
+        compras = ServicoProcurement(repositorio=compras_repo, estoque=estoque)
+        cadastrar_e_aprovar(compras, execution_scope, quantidade="2", total="10")
+
+    for esperado_replay in (False, True):
+        with Session(engine) as session, session.begin():
+            compras_repo = RepositorioProcurementSQLAlchemy(session)
+            estoque = RepositorioLedgerSQLAlchemy(session)
+            compras = ServicoProcurement(repositorio=compras_repo, estoque=estoque)
+            recebido = compras.receber(
+                contexto=operador,
+                scope=execution_scope,
+                pedido_id="pedido-1",
+                documento=documento(execution_scope),
+                itens_recebidos=item(),
+                idempotency_key="receber-compra",
+                recebimento_id="recebimento-1",
+            )
+            pedido = compras_repo.obter_pedido(execution_scope, "pedido-1")
+            assert pedido is not None
+            assert recebido.idempotente is esperado_replay
+            financeiro = ServicoBridgeFinanceiroFiscal(
+                RepositorioBridgeFinanceiroFiscalSQLAlchemy(session)
+            )
+            registro = financeiro.criar_obrigacao(
+                contexto=operador,
+                scope=execution_scope,
+                pedido=pedido,
+                recebimento=recebido.recebimento,
+                total_documental=Decimal("10.00"),
+                idempotency_key="reconhecer-compra",
+                obrigacao_id="obrigacao-1",
+            )
+            assert registro.idempotente is esperado_replay
+
+    with Session(engine) as session:
+        estoque = RepositorioLedgerSQLAlchemy(session)
+        saldo = estoque.consultar_saldo("tenant-a", "unit-a", "farinha")
+        assert saldo.saldo_fisico == 2
+        assert len(estoque.listar_movimentos("tenant-a", "unit-a")) == 1
+        financeiro = ServicoBridgeFinanceiroFiscal(
+            RepositorioBridgeFinanceiroFiscalSQLAlchemy(session)
+        )
+        resumo = financeiro.projetar(execution_scope)
+        assert resumo.obrigacoes == 1
+        assert resumo.valor_original == resumo.saldo_aberto == Decimal("10.00")
+        assert resumo.fontes == ("recebimento-1",)
+        assert financeiro.projetar(outro_escopo).obrigacoes == 0
+        assert financeiro.projetar(outro_tenant).obrigacoes == 0
+        for modelo in (ObrigacaoPagamentoORM, PagamentoORM, VendaFinanceiraORM):
+            assert session.scalar(select(func.count()).select_from(modelo)) == 0

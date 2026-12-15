@@ -1167,19 +1167,6 @@ class AplicacaoBillingEventsV1:
                 raise DadoComercialInvalido(
                     "billing_subscription_renewal_period_required"
                 )
-            expected_version = current.version
-            if current.status in {
-                EstadoAssinatura.PAST_DUE,
-                EstadoAssinatura.SUSPENDED,
-            }:
-                # Renovação paga encerra o atraso: volta a ACTIVE antes de
-                # estender o período.
-                reativada = self._subscription.reativar(
-                    contexto=contexto,
-                    subscription_id=subscription_id,
-                    expected_version=current.version,
-                )
-                expected_version = reativada.version
             period_start, period_end = _renewal_period(
                 current_period_end=current.current_period_end,
                 period_start=event.period_start,
@@ -1188,9 +1175,10 @@ class AplicacaoBillingEventsV1:
             self._subscription.renovar(
                 contexto=contexto,
                 subscription_id=subscription_id,
-                expected_version=expected_version,
+                expected_version=current.version,
                 current_period_start=period_start,
                 current_period_end=period_end,
+                reativar_se_retomavel=True,
             )
             return
         raise DadoComercialInvalido("billing_subscription_event_unsupported")

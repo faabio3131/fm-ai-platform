@@ -24,6 +24,7 @@ Decisões:
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -168,10 +169,10 @@ def exigir_capacidade_quantitativa(
     *,
     tenant_id: str,
     capability_key: str,
-    em_uso: int,
+    obter_em_uso: Callable[[], int],
     acrescimo: int = 1,
 ) -> LimitePlanoResolvido:
-    """Recusa a operação se ``em_uso + acrescimo`` passar do limite do plano."""
+    """Bloqueia a projeção antes de contar o uso na mesma transação."""
 
     if acrescimo <= 0:
         return LimitePlanoResolvido(
@@ -185,7 +186,10 @@ def exigir_capacidade_quantitativa(
         tenant_id=tenant_id,
         capability_key=capability_key,
     )
-    if resolvido.limite is not None and em_uso + acrescimo > resolvido.limite:
+    if resolvido.limite is None:
+        return resolvido
+    em_uso = obter_em_uso()
+    if em_uso + acrescimo > resolvido.limite:
         raise LimitePlanoExcedido(
             capability_key=capability_key,
             limite=resolvido.limite,

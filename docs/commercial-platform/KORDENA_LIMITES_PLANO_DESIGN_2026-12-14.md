@@ -81,12 +81,27 @@ uma pessoa (HANDOFF_HUMANO) sem chamar a IA. O dono recebe alerta em 80% e 100%.
 - `tests/api/test_admin_dashboard_http_contract.py` (rota de uso).
 - Regressão: administração, comercial, admin HTTP e canal do Atendente.
 
+## Painel do Proprietário — uso de IA (candidata)
+
+- O Centro Administrativo consome a rota acima somente após a autenticação,
+  `admin.acessar` e step-up. A identidade da sessão continua sendo a autoridade;
+  a consulta não passa nem sobrescreve tenant/unidade por cabeçalho.
+- A troca de usuário, tenant ou unidade descarta dados e cancela a solicitação
+  anterior. Erros não viram contagem zero e permitem tentar de novo. Um backend
+  que ainda não expõe a rota (404) não mostra o cartão.
+- O painel apresenta o total mensal de WhatsApp, saldo, mês no horário de
+  Brasília e marcos registrados. Não envia notificações e não amplia a cota
+  para outros canais. Cota zero não é exibida como “ilimitado”.
+- Sem mudanças no backend, persistência, migrações, catálogo/contratos ou
+  permissões. Rollback: retirar o cartão sem desligar controles do backend.
+
 ## Pendências registradas (fora deste bloco)
 
 1. Aviso ativo ao dono (WhatsApp ou e-mail) em 80% e 100%: hoje o alerta fica
    gravado e aparece na rota do painel; o envio ativo precisa de um destinatário
    com preferência "alertas de plano" no módulo de notificações internas.
-2. Tela do painel mostrando o uso do mês (consumir a rota nova).
+2. A tela de uso do mês está implementada nesta candidata. Faltam CI da PR e
+   aceite no ambiente de homologação; não ativar a cota nem a trava de assinatura por causa da tela.
 3. Adicional do plano Rede (unidade extra R$ 249/mês com +3.000 atendimentos):
    não modelado; hoje `units.max = 3` é o teto.
 4. Integração Cakto → Kordena (ativar a projeção a partir do pagamento).

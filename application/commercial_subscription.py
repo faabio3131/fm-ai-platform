@@ -748,6 +748,7 @@ class AplicacaoSubscriptionComercialV1:
         expected_version: int,
         current_period_start: datetime,
         current_period_end: datetime,
+        reativar_se_retomavel: bool = False,
     ) -> AssinaturaComercial:
         start, end = validar_periodo(current_period_start, current_period_end)
         instante = _now()
@@ -758,7 +759,11 @@ class AplicacaoSubscriptionComercialV1:
             if current is None:
                 raise RegistroComercialNaoEncontrado("subscription_not_found")
             self._validate_scope(contexto, tenant_id=current.tenant_id)
-            if current.status != EstadoAssinatura.ACTIVE:
+            reativando = reativar_se_retomavel and current.status in {
+                EstadoAssinatura.PAST_DUE,
+                EstadoAssinatura.SUSPENDED,
+            }
+            if current.status != EstadoAssinatura.ACTIVE and not reativando:
                 raise DadoComercialInvalido("subscription_not_active_for_renewal")
             if current.cancel_at_period_end:
                 raise DadoComercialInvalido("subscription_cancel_scheduled")
@@ -779,6 +784,7 @@ class AplicacaoSubscriptionComercialV1:
                 values={
                     "current_period_start": start,
                     "current_period_end": end,
+                    "status": EstadoAssinatura.ACTIVE.value,
                 },
             )
             shared.adicionar_auditoria(

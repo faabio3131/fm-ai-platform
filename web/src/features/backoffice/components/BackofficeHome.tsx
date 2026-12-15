@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect } from "react";
 
 import { useAuthStore } from "@/features/auth/store/auth-store";
+import { UsoAtendimentosIAPanel } from "@/features/backoffice/plano/UsoAtendimentosIAPanel";
 import { availableShellModules } from "@/features/shell/module-registry";
 import { API_BASE_URL } from "@/lib/api";
 
@@ -68,6 +69,10 @@ export function BackofficeHome() {
             </div>
           </div>
         </header>
+
+        {auth.status === "authenticated" && auth.operator && auth.tenantId && auth.unitId && auth.permissions.includes("admin.acessar") ? (
+          <UsoAtendimentosIAPanel key={JSON.stringify([auth.operator.usuario_id, auth.tenantId, auth.unitId])} />
+        ) : null}
 
         {setupModules.length > 0 ? (
           <section aria-labelledby="configurar-estabelecimento" className="rounded-[1.5rem] border border-sky-400/20 bg-slate-900/65 p-4 sm:p-5">
