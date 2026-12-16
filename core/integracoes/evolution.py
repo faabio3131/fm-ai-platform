@@ -185,7 +185,30 @@ class EvolutionAdapter:
         message_id = key.get("id") if isinstance(key, Mapping) else None
         if not isinstance(message_id, str) or not message_id.strip():
             raise ErroProvedorExterno("Evolution nao confirmou id da mensagem")
-        return message_id
+        # Mesmo formato dos ids de entrada/citação (evo:<id>), para a
+        # proposta enviada casar com o stanzaId citado pelo cliente.
+        limpo = message_id.strip()
+        return limpo if limpo.startswith("evo:") else f"evo:{limpo}"
+
+
+    @staticmethod
+    def _extrair_citacao(context_info) -> tuple[str | None, str | None]:
+        if not isinstance(context_info, Mapping):
+            return None, None
+        stanza = str(context_info.get("stanzaId", "")).strip()
+        citada_id = None
+        if stanza:
+            citada_id = stanza if stanza.startswith("evo:") else f"evo:{stanza}"
+        texto_citado = None
+        citada = context_info.get("quotedMessage")
+        if isinstance(citada, Mapping):
+            bruto = citada.get("conversation")
+            ext_citada = citada.get("extendedTextMessage")
+            if not isinstance(bruto, str) and isinstance(ext_citada, Mapping):
+                bruto = ext_citada.get("text")
+            if isinstance(bruto, str) and bruto.strip():
+                texto_citado = bruto.strip()
+        return citada_id, texto_citado
 
     def extrair_mensagens_whatsapp(
         self, *, payload_bruto: bytes, assinatura: str
@@ -223,6 +246,11 @@ class EvolutionAdapter:
         if not isinstance(text, str) and isinstance(extended, Mapping):
             text = extended.get("text")
         if isinstance(text, str) and text.strip():
+            citada_id, texto_citado = self._extrair_citacao(
+                extended.get("contextInfo")
+                if isinstance(extended, Mapping)
+                else None
+            )
             return (
                 MensagemWhatsAppEntrada(
                     mensagem_id=f"evo:{message_id}",
@@ -230,6 +258,8 @@ class EvolutionAdapter:
                     tipo="text",
                     timestamp=str(data.get("messageTimestamp", "")),
                     texto=text.strip(),
+                    mensagem_citada_id=citada_id,
+                    texto_citado=texto_citado,
                 ),
             )
         audio = message.get("audioMessage")
@@ -242,6 +272,9 @@ class EvolutionAdapter:
             message_id=message_id,
             remote_jid=str(key["remoteJid"]),
         )
+        citada_id, texto_citado = self._extrair_citacao(
+            audio.get("contextInfo")
+        )
         return (
             MensagemWhatsAppEntrada(
                 mensagem_id=f"evo:{message_id}",
@@ -250,6 +283,8 @@ class EvolutionAdapter:
                 timestamp=str(data.get("messageTimestamp", "")),
                 media_id=media_id,
                 mime_type=mime_type,
+                mensagem_citada_id=citada_id,
+                texto_citado=texto_citado,
             ),
         )
 

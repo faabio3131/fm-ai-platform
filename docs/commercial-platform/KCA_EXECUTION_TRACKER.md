@@ -662,3 +662,16 @@ Nenhum cliente real, trial, assinatura, billing real, usuário de homologação,
 - **PENDÊNCIA EXTERNA**: homologar jornada de WhatsApp Evolution com tenant/unidade reais autorizados, sugestão → aceite/recusa → novo carrinho → confirmação → checkout → auditoria. Não confundir código implantado com homologação real.
 - **PENDÊNCIA DOCUMENTAL/COMERCIAL**: conferir descrição pública do upsell nas páginas FM Tecnologia/Kordena; não alegar homologação real inexistente.
 - Continuam válidos os gates individualizados de billing real, legal, suporte, trial público, go/no-go e NFCore diferido; não promover `KORDENA_V1_COMMERCIAL_READY` por inferência.
+
+---
+
+## Atendente WhatsApp — CEP + número com confirmação (16/12/2026)
+
+- Branch `fix/atendente-endereco-cep-numero` sobre `production@5ee8dd6`.
+- Entrega pede CEP + número; Maps da plataforma só sugere candidato único exato/completo/ROOFTOP; cotação somente após confirmação explícita do cliente.
+- Parcial/ambíguo/divergente/indisponível: fail-closed, sem cotar, pedindo só o dado faltante. Consulta postal envia só o CEP e a rua é ajuda, nunca prova.
+- Cotação vinculada ao `place_id` confirmado; outro imóvel na segunda consulta exige novo aceite sem calcular rota. Citação da proposta anterior não confirma correção; ids Evolution normalizados (`evo:`) no envio e na citação, em texto e áudio.
+- Retorno tardio (sucesso/erro) da proposta antiga não restaura endereço corrigido: registro condicional à origem vigente (conversa/entrada/proposta/versão, CAS na mesma operação); estado avançado só audita.
+- Cotação usa número estruturado confirmado + `place_id` (sem parser da string formatada BR do Maps); consulta só-rua inclui o número coletado.
+- Gate offline (dados fictícios): 197 testes da atendente/Evolution + 14 fitness comercial verdes; Ruff limpo nos arquivos alterados.
+- Pendência: prova real controlada autorizada pós-merge/deploy em número dedicado/tenant autorizado. Não declarar homologado antes disso.

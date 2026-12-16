@@ -95,6 +95,8 @@ class MensagemWhatsAppEntrada:
     texto: str | None = None
     media_id: str | None = None
     mime_type: str | None = None
+    mensagem_citada_id: str | None = None
+    texto_citado: str | None = None
 
     def __post_init__(self) -> None:
         if not self.mensagem_id.strip() or not self.remetente.strip():
@@ -375,6 +377,12 @@ class MetaAdapter(_ClienteResiliente):
                             mime_type = (
                                 str(payload_audio.get("mime_type", "")).strip() or None
                             )
+                    contexto_msg = item.get("context")
+                    citada_id = (
+                        str(contexto_msg.get("id", "")).strip() or None
+                        if isinstance(contexto_msg, Mapping)
+                        else None
+                    )
                     mensagens.append(
                         MensagemWhatsAppEntrada(
                             mensagem_id=mensagem_id,
@@ -384,6 +392,7 @@ class MetaAdapter(_ClienteResiliente):
                             texto=texto,
                             media_id=media_id,
                             mime_type=mime_type,
+                            mensagem_citada_id=citada_id,
                         )
                     )
         return tuple(mensagens)

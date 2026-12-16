@@ -2,7 +2,7 @@
 
 Gate offline do plano da atendente excelente:
 - T1/T2 saudação/genérico com link do cardápio público + chat numerado;
-- T8 falha de envio reenvia a pergunta pendente (regressão Gorete);
+- T8 falha de envio reenvia a pergunta pendente (regressão cliente fictício);
 - T9 exceção no webhook Evolution loga traceback (nunca 503 mudo);
 - T12 conversa retomada continua do estado salvo;
 - T-P1 modalidade por escrito avança; T-P2 CEP isolado não apaga endereço.
@@ -26,6 +26,7 @@ from application.assistente_channel_runtime import (
 )
 from core.assistente_atendimento.atendimento_modelos import (
     CarrinhoAtendimento,
+    EnderecoSugeridoAtendimento,
     EstadoAtendimento,
     ItemCarrinhoAtendimento,
     ModalidadePedidoAtendimento,
@@ -81,16 +82,12 @@ def _contexto() -> ContextoAtendimento:
         ),
         conversa_id="conv-fase-a",
         canal="whatsapp",
-        cliente=ClienteAtendimento(
-            tipo=TipoClienteAtendimento.NOVO, cliente_ref=None
-        ),
+        cliente=ClienteAtendimento(tipo=TipoClienteAtendimento.NOVO, cliente_ref=None),
     )
 
 
 def _srv():
-    return ServicoAssistenteAtendimento(
-        checkout=CheckoutFake(), handoff=HandoffFake()
-    )
+    return ServicoAssistenteAtendimento(checkout=CheckoutFake(), handoff=HandoffFake())
 
 
 def _carrinho(**extra) -> CarrinhoAtendimento:
@@ -126,11 +123,12 @@ def _runtime(estado, mensagem="pergunta", carrinho=None, auditoria=()):
 
 
 class RuntimeFake:
-    """Delega ao serviço real, como no harness da prova Gorete."""
+    """Delega ao serviço real, como no harness da prova cliente fictício."""
 
     def __init__(self, inicial=None) -> None:
         self.inicial = inicial
         self.cotacoes = []
+        self.consultas = []
 
     def interpretar_texto(self, **kwargs):
         if self.inicial is not None:
@@ -163,7 +161,27 @@ class RuntimeFake:
             ),
         )
 
-    def cotar_entrega(self, *, runtime_anterior, endereco_texto, cep):
+    def consultar_endereco_entrega(
+        self, *, runtime_anterior, cep, numero, endereco_texto=None
+    ):
+        self.consultas.append((cep, numero, endereco_texto))
+        return EnderecoSugeridoAtendimento(
+            tenant_id=TENANT,
+            unidade_id=UNIDADE,
+            cep=cep,
+            numero=numero,
+            logradouro="Rua das Palmeiras Fictícia",
+            bairro="Jardim Exemplo",
+            cidade="Cidade Exemplo",
+            uf="SP",
+            endereco_formatado=(
+                f"Rua das Palmeiras Fictícia, {numero}, Jardim Exemplo, "
+                f"Cidade Exemplo - SP, {cep[:5]}-{cep[5:]}"
+            ),
+            place_id="place-ficticio",
+        )
+
+    def cotar_entrega(self, *, runtime_anterior, endereco_texto, cep, place_id_confirmado=None, numero_confirmado=None):
         self.cotacoes.append((endereco_texto, cep))
         return _runtime(
             EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO,
@@ -187,9 +205,7 @@ def test_p1a_entrega_por_escrito_avanca():
         runtime=runtime, texto="entrega", recipient=TELEFONE, mensagem_id="m2"
     )
     assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
-    assert atual.resultado.carrinho.modalidade is (
-        ModalidadePedidoAtendimento.ENTREGA
-    )
+    assert atual.resultado.carrinho.modalidade is (ModalidadePedidoAtendimento.ENTREGA)
 
 
 def test_p1b_retirada_por_escrito_avanca():
@@ -198,9 +214,7 @@ def test_p1b_retirada_por_escrito_avanca():
         runtime=runtime, texto="retirada", recipient=TELEFONE, mensagem_id="m2"
     )
     assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO
-    assert atual.resultado.carrinho.modalidade is (
-        ModalidadePedidoAtendimento.RETIRADA
-    )
+    assert atual.resultado.carrinho.modalidade is (ModalidadePedidoAtendimento.RETIRADA)
 
 
 def test_p1c_entrega_com_pix_nao_perde_pagamento():
@@ -231,10 +245,15 @@ def test_p1_servico_definir_modalidade_idempotente_avanca():
 
 
 def test_p2_extrair_cep_isolado_nao_e_endereco():
-    dados = _extrair_dados("06401-000")
+    dados = _extrair_dados("99999-000")
     assert dados["endereco_texto"] is None
-    dados = _extrair_dados("Rua Teste, 123, Centro, CEP 06401-000")
-    assert dados["endereco_texto"] == "Rua Teste, 123, Centro, CEP 06401-000"
+    dados = _extrair_dados(
+        "Rua das Palmeiras Fictícia, 123, Jardim Exemplo, CEP 99999-000"
+    )
+    assert (
+        dados["endereco_texto"]
+        == "Rua das Palmeiras Fictícia, 123, Jardim Exemplo, CEP 99999-000"
+    )
 
 
 def test_p2a_endereco_depois_cep_isolado_cota_com_endereco_guardado():
@@ -246,15 +265,22 @@ def test_p2a_endereco_depois_cep_isolado_cota_com_endereco_guardado():
     )
     atual = canal._avancar(
         runtime=runtime,
-        texto="Rua Teste, 123, Centro",
+        texto="Rua das Palmeiras Fictícia, 123, Jardim Exemplo",
         recipient=TELEFONE,
         mensagem_id="m2",
     )
-    assert "Só falta o CEP" in atual.resultado.mensagem
+    assert "Qual é o CEP?" in atual.resultado.mensagem
     atual = canal._avancar(
-        runtime=atual, texto="06401-000", recipient=TELEFONE, mensagem_id="m3"
+        runtime=atual, texto="99999-000", recipient=TELEFONE, mensagem_id="m3"
     )
-    assert fake.cotacoes == [("Rua Teste, 123, Centro CEP 06401000", "06401000")]
+    assert fake.cotacoes == []
+    assert atual.resultado.estado is (
+        EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
+    )
+    atual = canal._avancar(
+        runtime=atual, texto="sim", recipient=TELEFONE, mensagem_id="m4"
+    )
+    assert fake.cotacoes[0][1] == "99999000"
     assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO
 
 
@@ -265,15 +291,15 @@ def test_p2b_cep_isolado_sem_endereco_pede_endereco():
         carrinho=_carrinho(modalidade=ModalidadePedidoAtendimento.ENTREGA),
     )
     atual = _canal(fake)._avancar(
-        runtime=runtime, texto="06401-000", recipient=TELEFONE, mensagem_id="m2"
+        runtime=runtime, texto="99999-000", recipient=TELEFONE, mensagem_id="m2"
     )
     assert fake.cotacoes == []
-    assert "endereço completo" in atual.resultado.mensagem
+    assert "número do imóvel" in atual.resultado.mensagem
     assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
 
 
 def test_p2c_cep_com_9_digitos_explica_e_nao_repete_pergunta():
-    """Transcrição real 16/12/2026 (Gorete): CEP com 9 dígitos caía em
+    """Cenário fictício (cliente fictício): CEP com 9 dígitos caía em
     loop repetindo "Só falta o CEP" sem dizer o que estava errado."""
     fake = RuntimeFake()
     canal = _canal(fake)
@@ -283,12 +309,16 @@ def test_p2c_cep_com_9_digitos_explica_e_nao_repete_pergunta():
     )
     assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
     atual = canal._avancar(
-        runtime=atual, texto="Rua teste 123", recipient=TELEFONE,
+        runtime=atual,
+        texto="Rua das Palmeiras Fictícia 123",
+        recipient=TELEFONE,
         mensagem_id="m3",
     )
-    assert "Só falta o CEP" in atual.resultado.mensagem
+    assert "Qual é o CEP?" in atual.resultado.mensagem
     atual = canal._avancar(
-        runtime=atual, texto="080553090", recipient=TELEFONE,
+        runtime=atual,
+        texto="999990000",
+        recipient=TELEFONE,
         mensagem_id="m4",
     )
     assert fake.cotacoes == []
@@ -296,28 +326,35 @@ def test_p2c_cep_com_9_digitos_explica_e_nao_repete_pergunta():
     # Não repete a pergunta idêntica: explica que CEP tem 8 dígitos e
     # mantém o endereço anotado, sem truncar/adivinhar o dígito a mais.
     assert "8 dígitos" in atual.resultado.mensagem
-    assert "Rua teste 123" in atual.resultado.mensagem
-    # Corrigido o CEP, cota com o endereço guardado.
+    # Corrigido o CEP, consulta e pede confirmação antes de cotar.
     atual = canal._avancar(
-        runtime=atual, texto="08055-309", recipient=TELEFONE,
+        runtime=atual,
+        texto="99999-000",
+        recipient=TELEFONE,
         mensagem_id="m5",
     )
-    assert fake.cotacoes == [("Rua teste 123 CEP 08055309", "08055309")]
+    assert fake.cotacoes == []
+    atual = canal._avancar(
+        runtime=atual, texto="sim", recipient=TELEFONE, mensagem_id="m6"
+    )
+    assert fake.cotacoes[0][1] == "99999000"
     assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO
 
 
 def test_p2d_cep_curto_ou_formatado_errado_tambem_explica():
-    for texto in ("0805530", "080553-090", "08055 3090"):
+    for texto in ("9999900", "999990-000", "99999 0000"):
         fake = RuntimeFake()
         runtime = _runtime(
             EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
             carrinho=_carrinho(
                 modalidade=ModalidadePedidoAtendimento.ENTREGA,
-                endereco_solicitado="Rua teste 123",
+                endereco_solicitado="Rua das Palmeiras Fictícia 123",
             ),
         )
         atual = _canal(fake)._avancar(
-            runtime=runtime, texto=texto, recipient=TELEFONE,
+            runtime=runtime,
+            texto=texto,
+            recipient=TELEFONE,
             mensagem_id="m2",
         )
         assert fake.cotacoes == [], texto
@@ -331,12 +368,13 @@ def test_p2e_endereco_sem_tentativa_de_cep_mantem_pergunta_simples():
         carrinho=_carrinho(modalidade=ModalidadePedidoAtendimento.ENTREGA),
     )
     atual = _canal(fake)._avancar(
-        runtime=runtime, texto="Rua teste 123", recipient=TELEFONE,
+        runtime=runtime,
+        texto="Rua das Palmeiras Fictícia 123",
+        recipient=TELEFONE,
         mensagem_id="m2",
     )
-    assert "Só falta o CEP" in atual.resultado.mensagem
+    assert "Qual é o CEP?" in atual.resultado.mensagem
     assert "8 dígitos" not in atual.resultado.mensagem
-
 
 
 class RuntimeFakeCotacaoFalha(RuntimeFake):
@@ -347,7 +385,27 @@ class RuntimeFakeCotacaoFalha(RuntimeFake):
         self.falhas = falhas
         self.erro = erro
 
-    def cotar_entrega(self, *, runtime_anterior, endereco_texto, cep):
+    def consultar_endereco_entrega(
+        self, *, runtime_anterior, cep, numero, endereco_texto=None
+    ):
+        self.consultas.append((cep, numero, endereco_texto))
+        return EnderecoSugeridoAtendimento(
+            tenant_id=TENANT,
+            unidade_id=UNIDADE,
+            cep=cep,
+            numero=numero,
+            logradouro="Rua das Palmeiras Fictícia",
+            bairro="Jardim Exemplo",
+            cidade="Cidade Exemplo",
+            uf="SP",
+            endereco_formatado=(
+                f"Rua das Palmeiras Fictícia, {numero}, Jardim Exemplo, "
+                f"Cidade Exemplo - SP, {cep[:5]}-{cep[5:]}"
+            ),
+            place_id="place-ficticio",
+        )
+
+    def cotar_entrega(self, *, runtime_anterior, endereco_texto, cep, place_id_confirmado=None, numero_confirmado=None):
         self.cotacoes.append((endereco_texto, cep))
         if len(self.cotacoes) <= self.falhas:
             raise self.erro or ValueError("endereco_nao_validado")
@@ -358,92 +416,98 @@ class RuntimeFakeCotacaoFalha(RuntimeFake):
         )
 
 
-def _transcricao_gorete_ate_falha(fake):
+def _transcricao_ficticia_ate_falha(fake):
     canal = _canal(fake)
     atual = _runtime(EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA)
     for i, texto in enumerate(
-        ["2", "Rua teste 123", "080553090", "08055309"]
+        ["2", "Rua das Palmeiras Fictícia 123", "999990000", "99999000", "sim"]
     ):
         atual = canal._avancar(
-            runtime=atual, texto=texto, recipient=TELEFONE,
+            runtime=atual,
+            texto=texto,
+            recipient=TELEFONE,
             mensagem_id=f"m{i}",
         )
     assert "Não consegui validar" in atual.resultado.mensagem
-    assert atual.resultado.estado is (
-        EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
-    )
+    assert atual.resultado.estado is (EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA)
     return canal, atual
 
 
 def test_p2f_falha_validacao_limpa_endereco_e_cep_isolado_anota():
-    """Transcrição real 16/12/2026: após a falha de validação, o CEP
-    isolado 07794080 voltava a pedir CEP/recotava a rua inválida.
+    """Cenário fictício: após a falha de validação, o CEP
+    isolado 99999000 voltava a pedir CEP/recotava a rua inválida.
     Endereço que falhou é limpo; CEP isolado fica anotado e a rua
     seguinte cota sem reperguntar o CEP."""
     fake = RuntimeFakeCotacaoFalha(falhas=1)
-    canal, atual = _transcricao_gorete_ate_falha(fake)
+    canal, atual = _transcricao_ficticia_ate_falha(fake)
     assert atual.resultado.carrinho.endereco_solicitado is None
-    assert fake.cotacoes == [("Rua teste 123 CEP 08055309", "08055309")]
-
-    atual = canal._avancar(
-        runtime=atual, texto="07794080", recipient=TELEFONE,
-        mensagem_id="m9",
-    )
-    # Não recota "Rua teste 123" com o CEP novo nem pede CEP de novo.
     assert len(fake.cotacoes) == 1
-    assert "Anotei o CEP 07794080" in atual.resultado.mensagem
-    assert "rua, número e bairro" in atual.resultado.mensagem
-    assert "Só falta o CEP" not in atual.resultado.mensagem
-    assert dict(atual.resultado.auditoria)["cep_anotado"] == "07794080"
+    assert fake.cotacoes[0][1] == "99999000"
 
+    # CEP novo reaproveita o número válido, consulta de novo e só
+    # cota depois da confirmação — nunca recota a rua inválida.
     atual = canal._avancar(
         runtime=atual,
-        texto="Rua Real, 100, Centro, Cajamar",
+        texto="88888000",
         recipient=TELEFONE,
-        mensagem_id="m10",
-    )
-    assert fake.cotacoes[-1] == (
-        "Rua Real, 100, Centro, Cajamar CEP 07794080",
-        "07794080",
-    )
-    assert atual.resultado.estado is (
-        EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO
-    )
-
-
-def test_p2g_endereco_real_completo_numa_mensagem_apos_falha():
-    fake = RuntimeFakeCotacaoFalha(falhas=1)
-    canal, atual = _transcricao_gorete_ate_falha(fake)
-    completo = "Avenida Real, 1000, Centro, Cajamar - SP, 07794-080"
-    atual = canal._avancar(
-        runtime=atual, texto=completo, recipient=TELEFONE,
         mensagem_id="m9",
     )
-    assert fake.cotacoes[-1] == (completo, "07794080")
+    assert len(fake.cotacoes) == 1
+    assert fake.consultas[-1][0] == "88888000"
     assert atual.resultado.estado is (
-        EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO
+        EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
     )
-    # Correção persiste no carrinho, não o endereço inválido antigo.
-    assert atual.resultado.carrinho.endereco_solicitado == completo
+    atual = canal._avancar(
+        runtime=atual, texto="sim", recipient=TELEFONE, mensagem_id="m10"
+    )
+    assert fake.cotacoes[-1][1] == "88888000"
+    assert atual.resultado.estado is (EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO)
 
 
-def test_p2h_endereco_real_completo_numa_mensagem_direto():
+def test_p2g_endereco_ficticio_completo_numa_mensagem_apos_falha():
+    fake = RuntimeFakeCotacaoFalha(falhas=1)
+    canal, atual = _transcricao_ficticia_ate_falha(fake)
+    completo = "Rua das Palmeiras Fictícia, 1000, Jardim Exemplo, Cidade Exemplo - SP, 99999-000"
+    atual = canal._avancar(
+        runtime=atual,
+        texto=completo,
+        recipient=TELEFONE,
+        mensagem_id="m9",
+    )
+    assert len(fake.cotacoes) == 1
+    atual = canal._avancar(
+        runtime=atual, texto="sim", recipient=TELEFONE, mensagem_id="m10"
+    )
+    assert fake.cotacoes[-1][1] == "99999000"
+    assert atual.resultado.estado is (EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO)
+    assert "Rua das Palmeiras Fictícia, 1000" in (
+        atual.resultado.carrinho.endereco_solicitado
+    )
+
+
+def test_p2h_endereco_ficticio_completo_numa_mensagem_direto():
     fake = RuntimeFake()
     canal = _canal(fake)
     atual = _runtime(EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA)
     atual = canal._avancar(
         runtime=atual, texto="2", recipient=TELEFONE, mensagem_id="m2"
     )
-    completo = "Avenida Real, 1000, Centro, Cajamar - SP, 07794-080"
+    completo = "Rua das Palmeiras Fictícia, 1000, Jardim Exemplo, Cidade Exemplo - SP, 99999-000"
     atual = canal._avancar(
-        runtime=atual, texto=completo, recipient=TELEFONE,
+        runtime=atual,
+        texto=completo,
+        recipient=TELEFONE,
         mensagem_id="m3",
     )
-    assert fake.cotacoes == [(completo, "07794080")]
-    assert atual.resultado.estado is (
-        EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO
+    assert fake.cotacoes == []
+    atual = canal._avancar(
+        runtime=atual, texto="sim", recipient=TELEFONE, mensagem_id="m4"
     )
-    assert atual.resultado.carrinho.endereco_solicitado == completo
+    assert fake.cotacoes[0][1] == "99999000"
+    assert atual.resultado.estado is (EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO)
+    assert "Rua das Palmeiras Fictícia, 1000" in (
+        atual.resultado.carrinho.endereco_solicitado
+    )
 
 
 def test_p2i_cliente_novo_na_cotacao_pede_cadastro_sem_perder_endereco():
@@ -453,36 +517,37 @@ def test_p2i_cliente_novo_na_cotacao_pede_cadastro_sem_perder_endereco():
 
     fake = RuntimeFakeCotacaoFalha(
         falhas=1,
-        erro=ErroAssistenteAtendimento(
-            "cliente_novo_exige_cadastro_antes_da_cotacao"
-        ),
+        erro=ErroAssistenteAtendimento("cliente_novo_exige_cadastro_antes_da_cotacao"),
     )
     canal = _canal(fake)
     atual = _runtime(EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA)
     atual = canal._avancar(
         runtime=atual, texto="2", recipient=TELEFONE, mensagem_id="m2"
     )
-    completo = "Avenida Real, 1000, Centro, Cajamar - SP, 07794-080"
+    completo = "Rua das Palmeiras Fictícia, 1000, Jardim Exemplo, Cidade Exemplo - SP, 99999-000"
     atual = canal._avancar(
-        runtime=atual, texto=completo, recipient=TELEFONE,
+        runtime=atual,
+        texto=completo,
+        recipient=TELEFONE,
         mensagem_id="m3",
     )
-    assert atual.resultado.estado is (
-        EstadoAtendimento.AGUARDANDO_DADOS_CLIENTE
+    atual = canal._avancar(
+        runtime=atual, texto="sim", recipient=TELEFONE, mensagem_id="m4"
     )
+    assert atual.resultado.estado is (EstadoAtendimento.AGUARDANDO_DADOS_CLIENTE)
     assert "registrar seu contato" in atual.resultado.mensagem
-    # Endereço válido + CEP persistem para recotar após o cadastro.
-    assert atual.resultado.carrinho.endereco_solicitado == completo
-
+    # Endereço confirmado + CEP persistem para recotar após o cadastro.
+    assert atual.resultado.carrinho.endereco_confirmado is True
+    assert "Rua das Palmeiras Fictícia, 1000" in (
+        atual.resultado.carrinho.endereco_solicitado
+    )
 
 
 # --- T1/T2: link na saudação (processar_mensagem com banco local) ----------
 
 
 def _infra(monkeypatch):
-    monkeypatch.setenv(
-        "FM_AI_SECRET_MASTER_KEY", Fernet.generate_key().decode("ascii")
-    )
+    monkeypatch.setenv("FM_AI_SECRET_MASTER_KEY", Fernet.generate_key().decode("ascii"))
     engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
     run_migrations(engine)
     return sessionmaker(bind=engine, expire_on_commit=False)
@@ -571,7 +636,7 @@ def test_t2_sem_publicacao_nunca_inventa_link(monkeypatch):
     assert "1. Pizza Mussarela" in adapter.envios[0]
 
 
-# --- T8/T12: nunca silêncio (regressão Gorete) ------------------------------
+# --- T8/T12: nunca silêncio (regressão cliente fictício) ------------------------------
 
 
 def test_t8_falha_de_envio_reenvia_pergunta_pendente(monkeypatch):
@@ -599,9 +664,7 @@ def test_t8_falha_de_envio_reenvia_pergunta_pendente(monkeypatch):
     )
     # Não vira handoff-silêncio: estado operacional mantido.
     assert resultado.handoff is False
-    assert resultado.estado == (
-        EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA.value
-    )
+    assert resultado.estado == (EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA.value)
 
     # 01:24 — "2" tem que responder, nunca silêncio.
     resultado = canal.processar_mensagem(
@@ -612,7 +675,7 @@ def test_t8_falha_de_envio_reenvia_pergunta_pendente(monkeypatch):
     )
     assert resultado.handoff is False
     assert adapter.envios[-1].strip()
-    assert "endereço" in adapter.envios[-1]
+    assert "CEP" in adapter.envios[-1]
     assert "não chegou" in adapter.envios[-1]
 
 
@@ -634,10 +697,8 @@ def test_t12_conversa_retomada_continua_do_estado_salvo(monkeypatch):
         mensagem=_msg("m2", "entrega"),
         adapter=adapter,
     )
-    assert resultado.estado == (
-        EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA.value
-    )
-    assert "endereço" in adapter.envios[-1]
+    assert resultado.estado == (EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA.value)
+    assert "CEP" in adapter.envios[-1]
 
 
 # --- T9: webhook loga traceback --------------------------------------------
@@ -668,9 +729,7 @@ def test_t9_webhook_evolution_loga_traceback(caplog):
     )
     run_migrations(engine)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
-    store = ReferenceSecretStore(
-        mapping={"evo-key": "platform-key", "evo-hook": token}
-    )
+    store = ReferenceSecretStore(mapping={"evo-key": "platform-key", "evo-hook": token})
     contexto = ContextoExecucao(
         tenant_id=TENANT,
         unidade_id=UNIDADE,
@@ -735,9 +794,7 @@ def test_t9_webhook_evolution_loga_traceback(caplog):
             raise RuntimeError("boom-t9")
 
     app = build_http_app(
-        settings=RuntimeSettings(
-            RuntimeEnvironment.TEST, "sqlite://", TENANT, UNIDADE
-        ),
+        settings=RuntimeSettings(RuntimeEnvironment.TEST, "sqlite://", TENANT, UNIDADE),
         engine=engine,
         session_factory=factory,
         whatsapp_secret_store_factory=lambda _session: store,
@@ -770,7 +827,7 @@ def test_t9_webhook_evolution_loga_traceback(caplog):
 
 
 def test_p2i_dois_ceps_distintos_pede_esclarecimento_sem_cotar():
-    """P2 Codex (PR #288): "08055-309 ou 08055-310" aceitava o
+    """P2 Codex (PR #288): "dois CEPs" aceitava o
     primeiro CEP e cotava para o lugar errado."""
     fake = RuntimeFake()
     canal = _canal(fake)
@@ -778,29 +835,33 @@ def test_p2i_dois_ceps_distintos_pede_esclarecimento_sem_cotar():
         EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
         carrinho=_carrinho(
             modalidade=ModalidadePedidoAtendimento.ENTREGA,
-            endereco_solicitado="Rua teste 123",
+            endereco_solicitado="Rua das Palmeiras Fictícia 123",
         ),
     )
     atual = canal._avancar(
-        runtime=runtime, texto="08055-309 ou 08055-310",
-        recipient=TELEFONE, mensagem_id="m2",
+        runtime=runtime,
+        texto="99999-000 ou 88888-000",
+        recipient=TELEFONE,
+        mensagem_id="m2",
     )
     assert fake.cotacoes == []
-    assert atual.resultado.estado is (
-        EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
-    )
+    assert atual.resultado.estado is (EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA)
     assert "dois CEPs" in atual.resultado.mensagem
-    assert "08055-309" in atual.resultado.mensagem
-    assert "08055-310" in atual.resultado.mensagem
-    assert dict(atual.resultado.auditoria)["cep_ambiguo"] == (
-        "08055309,08055310"
-    )
-    # Esclarecido com um CEP só, cota com o endereço guardado.
+    assert "99999-000" in atual.resultado.mensagem
+    assert "88888-000" in atual.resultado.mensagem
+    assert dict(atual.resultado.auditoria)["cep_ambiguo"] == ("99999000,88888000")
+    # Esclarecido com um CEP só, consulta e confirma antes de cotar.
     atual = canal._avancar(
-        runtime=atual, texto="08055-310", recipient=TELEFONE,
+        runtime=atual,
+        texto="88888-000",
+        recipient=TELEFONE,
         mensagem_id="m3",
     )
-    assert fake.cotacoes == [("Rua teste 123 CEP 08055310", "08055310")]
+    assert fake.cotacoes == []
+    atual = canal._avancar(
+        runtime=atual, texto="sim", recipient=TELEFONE, mensagem_id="m4"
+    )
+    assert fake.cotacoes[0][1] == "88888000"
 
 
 def test_p2j_endereco_com_dois_ceps_nao_cota_nem_guarda_ambiguo():
@@ -811,23 +872,28 @@ def test_p2j_endereco_com_dois_ceps_nao_cota_nem_guarda_ambiguo():
     )
     atual = _canal(fake)._avancar(
         runtime=runtime,
-        texto="Rua Real, 100, Centro, 07794-080 ou 07794-081",
-        recipient=TELEFONE, mensagem_id="m2",
+        texto="Rua das Palmeiras Fictícia, 100, Jardim Exemplo, 99999-000 ou 88888-000",
+        recipient=TELEFONE,
+        mensagem_id="m2",
     )
     assert fake.cotacoes == []
     assert "dois CEPs" in atual.resultado.mensagem
     # Endereço fica anotado sem os CEPs ambíguos; esclarecido o CEP,
     # cota sem reperguntar a rua.
     assert atual.resultado.carrinho.endereco_solicitado == (
-        "Rua Real, 100, Centro"
+        "Rua das Palmeiras Fictícia, 100, Jardim Exemplo"
     )
     atual = _canal(fake)._avancar(
-        runtime=atual, texto="07794-081", recipient=TELEFONE,
+        runtime=atual,
+        texto="88888-000",
+        recipient=TELEFONE,
         mensagem_id="m3",
     )
-    assert fake.cotacoes == [
-        ("Rua Real, 100, Centro CEP 07794081", "07794081")
-    ]
+    assert fake.cotacoes == []
+    atual = _canal(fake)._avancar(
+        runtime=atual, texto="sim", recipient=TELEFONE, mensagem_id="m4"
+    )
+    assert fake.cotacoes[0][1] == "88888000"
 
 
 def test_p2k_mesmo_cep_repetido_nao_e_ambiguo():
@@ -836,11 +902,17 @@ def test_p2k_mesmo_cep_repetido_nao_e_ambiguo():
         EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
         carrinho=_carrinho(
             modalidade=ModalidadePedidoAtendimento.ENTREGA,
-            endereco_solicitado="Rua teste 123",
+            endereco_solicitado="Rua das Palmeiras Fictícia 123",
         ),
     )
-    _canal(fake)._avancar(
-        runtime=runtime, texto="08055-309, isso, 08055309",
-        recipient=TELEFONE, mensagem_id="m2",
+    atual = _canal(fake)._avancar(
+        runtime=runtime,
+        texto="99999-000, isso, 99999000",
+        recipient=TELEFONE,
+        mensagem_id="m2",
     )
-    assert fake.cotacoes == [("Rua teste 123 CEP 08055309", "08055309")]
+    assert fake.cotacoes == []
+    _canal(fake)._avancar(
+        runtime=atual, texto="sim", recipient=TELEFONE, mensagem_id="m3"
+    )
+    assert fake.cotacoes[0][1] == "99999000"

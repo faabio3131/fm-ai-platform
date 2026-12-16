@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy.orm import Session
 
-from core.assistente_atendimento.atendimento_modelos import CotacaoEntregaAtendimento
-from core.assistente_atendimento.erros import ErroAssistenteAtendimento
+from core.assistente_atendimento.atendimento_modelos import (
+    CotacaoEntregaAtendimento,
+    EnderecoSugeridoAtendimento,
+)
+from core.assistente_atendimento.erros import (
+    ErroAssistenteAtendimento,
+    ErroEnderecoConfirmadoDivergente,
+)
 from core.delivery.erros import ErroDelivery
 from core.delivery.modelos import EnderecoDelivery, cep_normalizado
 from core.delivery.servicos import _area_para_cep
@@ -22,6 +29,7 @@ from core.seguranca.contexto import ContextoExecucao
 from core.seguranca.segredos import SecretStore
 from infra.delivery.alcance_sqlalchemy import obter_alcance
 from infra.delivery.politica_sqlalchemy import RepositorioPoliticaEntregaSQLAlchemy
+from infra.integracoes.consulta_postal import logradouro_por_cep
 from infra.integracoes.fabrica_adapters import FabricaAdaptersExternos
 from infra.integracoes.repositorio_sqlalchemy import (
     RepositorioConfiguracoesExternasSQLAlchemy,
@@ -54,16 +62,13 @@ def _configuracao_maps_id(
                 tenant_id=tenant_id,
                 unidade_id=unidade_id,
             )
-            if config.servico == "mapas"
-            and config.provedor == "google_maps"
+            if config.servico == "mapas" and config.provedor == "google_maps"
         ]
 
     plataforma = _maps(FM_PLATFORM_TENANT_ID, FM_PLATFORM_UNIT_ID)
     if plataforma:
         candidatas = [
-            config
-            for config in plataforma
-            if config.habilitada and config.homologada
+            config for config in plataforma if config.habilitada and config.homologada
         ]
     elif (contexto.tenant_id, contexto.unidade_id) == (
         FM_PLATFORM_TENANT_ID,
@@ -83,7 +88,9 @@ def _configuracao_maps_id(
     return candidatas[0].configuracao_id
 
 
-def _exigir_numero_entrega_confirmado(endereco_texto: str, numero_maps: str | None) -> None:
+def _exigir_numero_entrega_confirmado(
+    endereco_texto: str, numero_maps: str | None
+) -> None:
     """Exige número explícito e idêntico ao geocodificado; nunca presume precisão."""
     numero_informado = re.search(
         r"(?:^|[,;])\s*(?:n[uú]mero\s*|n[º°.]?\s*)?(\d{1,6})(?=\s*[,;]|\s*$)",
@@ -94,6 +101,204 @@ def _exigir_numero_entrega_confirmado(endereco_texto: str, numero_maps: str | No
         raise ErroGoogleMaps("numero_entrega_nao_informado_em_campo_inequivoco")
     if str(numero_maps or "").strip() != numero_informado.group(1):
         raise ErroGoogleMaps("numero_entrega_nao_confirmado_pela_geocodificacao")
+
+
+def _numero_normalizado(numero: object) -> str:
+    texto = re.sub(r"[^0-9A-Za-z]", "", str(numero or "")).upper()
+    if texto.isdigit():
+        return texto.lstrip("0") or "0"
+    return texto
+
+
+def _candidato_compativel(candidato, *, cep: str, numero: str) -> bool:
+    """Único padrão aceito para sugerir/cotar: exato, completo e ROOFTOP."""
+    componentes = (
+        candidato.logradouro,
+        candidato.numero,
+        candidato.bairro,
+        candidato.cidade,
+        candidato.uf,
+        candidato.endereco_formatado,
+        candidato.place_id,
+    )
+    if any(not str(valor or "").strip() for valor in componentes):
+        return False
+    if not candidato.cep or cep_normalizado(candidato.cep) != cep:
+        return False
+    if _numero_normalizado(candidato.numero) != _numero_normalizado(numero):
+        return False
+    if getattr(candidato, "parcial", False):
+        return False
+    return getattr(candidato, "tipo_localizacao", None) == "ROOFTOP"
+
+
+def _compativeis_unicos(candidatos, *, cep: str, numero: str) -> list:
+    unicos: dict[tuple[str, ...], object] = {}
+    for candidato in candidatos:
+        if not _candidato_compativel(candidato, cep=cep, numero=numero):
+            continue
+        chave = (
+            str(candidato.place_id),
+            str(candidato.logradouro).casefold(),
+            _numero_normalizado(candidato.numero),
+            str(candidato.bairro).casefold(),
+            str(candidato.cidade).casefold(),
+            str(candidato.uf).upper(),
+            cep,
+        )
+        unicos.setdefault(chave, candidato)
+    return list(unicos.values())
+
+
+def _classificar_sem_compativel(candidatos, *, cep: str, numero: str) -> str:
+    if candidatos and all(
+        candidato.cep and cep_normalizado(candidato.cep) != cep
+        for candidato in candidatos
+    ):
+        return "endereco_maps_cep_divergente"
+    for candidato in candidatos:
+        if (
+            candidato.cep
+            and cep_normalizado(candidato.cep) == cep
+            and candidato.numero
+            and _numero_normalizado(candidato.numero) != _numero_normalizado(numero)
+        ):
+            return "endereco_maps_numero_divergente"
+    for candidato in candidatos:
+        if (
+            candidato.cep
+            and cep_normalizado(candidato.cep) == cep
+            and _numero_normalizado(candidato.numero) == _numero_normalizado(numero)
+            and (
+                getattr(candidato, "parcial", False)
+                or getattr(candidato, "tipo_localizacao", None) != "ROOFTOP"
+            )
+        ):
+            return "endereco_maps_parcial"
+    return "endereco_maps_incompleto"
+
+
+def _adapter_maps(session: Session, *, secret_store: SecretStore, contexto):
+    config_id = _configuracao_maps_id(session, contexto=contexto)
+    return FabricaAdaptersExternos(
+        session=session,
+        secret_store=secret_store,
+    ).google_maps(
+        contexto=contexto,
+        configuracao_id=config_id,
+    )
+
+
+class ConsultorEnderecoEntregaGoogleMaps:
+    """Consulta CEP+número sem cotar, salvar ou validar endereço.
+
+    Retorna apenas sugestão única, exata e ROOFTOP para confirmação do
+    cliente. Resultado parcial/aproximado/ambíguo/divergente ou Maps
+    indisponível falha fechado com código estável. A consulta postal,
+    quando usada, envia somente o CEP e a rua retornada serve apenas
+    para formular nova consulta ao Maps.
+    """
+
+    def __init__(
+        self,
+        session: Session,
+        *,
+        secret_store: SecretStore,
+        consulta_postal: Callable[[str], dict[str, str] | None] | None = None,
+    ) -> None:
+        self._session = session
+        self._secret_store = secret_store
+        self._consulta_postal = consulta_postal or logradouro_por_cep
+
+    def consultar(
+        self,
+        *,
+        contexto: ContextoExecucao,
+        cep: str,
+        numero: str,
+        endereco_texto: str | None = None,
+    ) -> EnderecoSugeridoAtendimento:
+        cep_limpo = cep_normalizado(cep)
+        numero_limpo = " ".join(str(numero).split()).strip()
+        if len(cep_limpo) != 8 or not numero_limpo:
+            raise ErroAssistenteAtendimento("endereco_entrega_incompleto")
+        cep_formatado = f"{cep_limpo[:5]}-{cep_limpo[5:]}"
+        try:
+            maps = _adapter_maps(
+                self._session,
+                secret_store=self._secret_store,
+                contexto=contexto,
+            )
+        except Exception as exc:
+            raise ErroAssistenteAtendimento("endereco_maps_indisponivel") from exc
+
+        consultas: list[str] = []
+        if endereco_texto and endereco_texto.strip():
+            texto = " ".join(endereco_texto.split())
+            # Só a rua (fallback "qual é a rua?") não pode omitir o
+            # número já coletado: sem ele a consulta volta parcial e
+            # custa uma rodada extra pedindo o bairro.
+            if not re.search(
+                r"(?:n[uú]mero|n[º°.])\s*"
+                + re.escape(numero_limpo)
+                + r"(?!\d)",
+                texto,
+                flags=re.IGNORECASE,
+            ):
+                texto = f"{texto}, número {numero_limpo}"
+            if cep_limpo not in re.sub(r"\D", "", texto):
+                texto = f"{texto}, CEP {cep_formatado}"
+            consultas.append(texto)
+        else:
+            consultas.append(f"{cep_formatado}, número {numero_limpo}, Brasil")
+
+        todos_candidatos: list = []
+        for indice, consulta in enumerate(consultas):
+            try:
+                candidatos = maps.geocodificar_candidatos(consulta)
+            except Exception as exc:
+                raise ErroAssistenteAtendimento("endereco_maps_indisponivel") from exc
+            todos_candidatos.extend(candidatos)
+            compativeis = _compativeis_unicos(
+                candidatos, cep=cep_limpo, numero=numero_limpo
+            )
+            if len(compativeis) > 1:
+                raise ErroAssistenteAtendimento("endereco_maps_ambiguo")
+            if len(compativeis) == 1:
+                candidato = compativeis[0]
+                return EnderecoSugeridoAtendimento(
+                    tenant_id=contexto.tenant_id,
+                    unidade_id=contexto.unidade_id,
+                    cep=cep_limpo,
+                    numero=numero_limpo,
+                    logradouro=str(candidato.logradouro),
+                    bairro=str(candidato.bairro),
+                    cidade=str(candidato.cidade),
+                    uf=str(candidato.uf),
+                    endereco_formatado=str(candidato.endereco_formatado),
+                    place_id=str(candidato.place_id),
+                )
+            if indice == 0 and not endereco_texto:
+                # Ajuda postal: somente CEP sai daqui. A rua retornada
+                # não prova imóvel/número; ela só monta a 2ª consulta
+                # ao Maps, que continua exigindo exato + ROOFTOP.
+                try:
+                    postal = self._consulta_postal(cep_limpo)
+                except Exception:  # noqa: BLE001 - ajuda postal é opcional
+                    postal = None
+                if postal and postal.get("logradouro"):
+                    consultas.append(
+                        f"{postal['logradouro']}, {numero_limpo}, "
+                        f"{postal.get('bairro') or ''}, "
+                        f"{postal.get('localidade') or ''}/"
+                        f"{postal.get('uf') or ''}, CEP {cep_formatado}, Brasil"
+                    )
+
+        raise ErroAssistenteAtendimento(
+            _classificar_sem_compativel(
+                todos_candidatos, cep=cep_limpo, numero=numero_limpo
+            )
+        )
 
 
 class CotadorEntregaAssistenteGoogleMaps:
@@ -116,6 +321,8 @@ class CotadorEntregaAssistenteGoogleMaps:
         cliente_ref: str,
         endereco_texto: str,
         cep_informado: str,
+        place_id_confirmado: str | None = None,
+        numero_confirmado: str | None = None,
     ) -> CotacaoEntregaAtendimento:
         if not cliente_ref.strip() or not endereco_texto.strip():
             raise ErroAssistenteAtendimento("endereco_entrega_incompleto")
@@ -133,37 +340,66 @@ class CotadorEntregaAssistenteGoogleMaps:
         if not areas:
             raise ErroDelivery("areas_entrega_nao_configuradas")
 
-        config_id = _configuracao_maps_id(
+        maps = _adapter_maps(
             self._session,
-            contexto=contexto,
-        )
-        maps = FabricaAdaptersExternos(
-            session=self._session,
             secret_store=self._secret_store,
-        ).google_maps(
             contexto=contexto,
-            configuracao_id=config_id,
         )
 
         origem_geo = maps.geocodificar(origem.endereco_texto)
-        destino_geo = maps.geocodificar(endereco_texto)
         cep = cep_normalizado(cep_informado)
-        if destino_geo.cep is None or cep_normalizado(destino_geo.cep) != cep:
-            raise ErroGoogleMaps("cep nao confirmado pela geocodificacao")
-
-        # Não converter correspondência aproximada em validação de domicílio.
-        # CEP e rua corretos não provam que o Maps encontrou o número solicitado.
-        _exigir_numero_entrega_confirmado(endereco_texto, destino_geo.numero)
-
-        componentes = (
-            destino_geo.logradouro,
-            destino_geo.numero,
-            destino_geo.bairro,
-            destino_geo.cidade,
-            destino_geo.uf,
+        # Número confirmado é dado estruturado da proposta aceita
+        # (junto do place_id): nunca reler da string formatada do
+        # Maps, cujo formato BR ("Rua X, 123 - Bairro, ...") não
+        # casa no parser de texto e derrubava a confirmação.
+        numero = " ".join(str(numero_confirmado or "").split()).strip()
+        if not numero:
+            numero_match = re.search(
+                r"(?:^|[,;])\s*(?:n[uú]mero\s*|n[º°.]?\s*)?(\d{1,6}[A-Za-z]?)"
+                r"(?=\s*[,;]|\s*$)",
+                endereco_texto,
+                flags=re.IGNORECASE,
+            )
+            if numero_match is None:
+                raise ErroGoogleMaps(
+                    "numero_entrega_nao_informado_em_campo_inequivoco"
+                )
+            numero = numero_match.group(1)
+        candidatos = maps.geocodificar_candidatos(endereco_texto)
+        compativeis = _compativeis_unicos(
+            candidatos, cep=cep, numero=numero
         )
-        if any(not str(valor or "").strip() for valor in componentes):
-            raise ErroGoogleMaps("endereco geocodificado incompleto para entrega")
+        if len(compativeis) > 1:
+            raise ErroGoogleMaps("endereco_maps_ambiguo")
+        if len(compativeis) != 1:
+            # Não converter correspondência parcial/aproximada, CEP ou
+            # número divergente em validação de domicílio.
+            raise ErroGoogleMaps(
+                _classificar_sem_compativel(
+                    candidatos, cep=cep, numero=numero
+                )
+            )
+        destino_geo = compativeis[0]
+        if (
+            place_id_confirmado
+            and str(destino_geo.place_id) != place_id_confirmado.strip()
+        ):
+            # Segunda consulta devolveu outro imóvel com mesmo CEP e
+            # número: nunca cotar B com o aceite dado ao imóvel A.
+            raise ErroEnderecoConfirmadoDivergente(
+                EnderecoSugeridoAtendimento(
+                    tenant_id=contexto.tenant_id,
+                    unidade_id=contexto.unidade_id,
+                    cep=cep,
+                    numero=numero,
+                    logradouro=str(destino_geo.logradouro),
+                    bairro=str(destino_geo.bairro),
+                    cidade=str(destino_geo.cidade),
+                    uf=str(destino_geo.uf),
+                    endereco_formatado=str(destino_geo.endereco_formatado),
+                    place_id=str(destino_geo.place_id),
+                )
+            )
 
         endereco = EnderecoDelivery(
             endereco_id=str(
@@ -195,7 +431,9 @@ class CotadorEntregaAssistenteGoogleMaps:
             )
         except ErroGoogleMaps as exc:
             raise ErroDelivery("rota_indisponivel_exige_gestor_entregador") from exc
-        alcance = obter_alcance(self._session, tenant_id=contexto.tenant_id, unidade_id=contexto.unidade_id)
+        alcance = obter_alcance(
+            self._session, tenant_id=contexto.tenant_id, unidade_id=contexto.unidade_id
+        )
         if alcance is None:
             raise ErroDelivery("alcance_entrega_nao_configurado")
         alcance.validar_rota(rota.distancia_metros)
@@ -204,6 +442,7 @@ class CotadorEntregaAssistenteGoogleMaps:
             endereco_formatado=destino_geo.endereco_formatado,
             cep=endereco.cep,
             place_id=destino_geo.place_id,
+            numero=str(destino_geo.numero),
             latitude=destino_geo.coordenada.latitude,
             longitude=destino_geo.coordenada.longitude,
             distancia_metros=rota.distancia_metros,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
@@ -107,8 +108,7 @@ def render_assistente_atendimento_v1(
             "Mensagem do cliente",
             value="",
             placeholder=(
-                "Ex.: Quero 2 X-Bacon para entrega na Rua X, 123, "
-                "CEP 00000-000."
+                "Ex.: Quero 2 X-Bacon para entrega na Rua X, 123, CEP 00000-000."
             ),
             key="assistente_v1_mensagem",
         )
@@ -254,28 +254,82 @@ def render_assistente_atendimento_v1(
                 st.error("A modalidade não pôde ser alterada com segurança.")
         return
 
+    if resultado.estado is (EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA):
+        sugestao = carrinho.endereco_sugerido
+        if sugestao is None:
+            st.error("Sugestão de endereço indisponível. Informe CEP e número.")
+        else:
+            st.info(
+                f"Encontrei: {sugestao.rotulo_confirmacao}. "
+                "É esse o endereço de entrega?"
+            )
+            if st.button("Sim, confirmar", type="primary"):
+                confirmado = ResultadoRuntimeAssistente(
+                    contexto=runtime_resultado.contexto,
+                    resultado=replace(
+                        resultado,
+                        estado=EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+                        carrinho=replace(
+                            carrinho,
+                            endereco_solicitado=sugestao.endereco_formatado,
+                            endereco_cep_solicitado=sugestao.cep,
+                            endereco_numero_solicitado=sugestao.numero,
+                            endereco_sugerido=None,
+                            endereco_confirmado=True,
+                        ),
+                    ),
+                )
+                try:
+                    atualizado = runtime.cotar_entrega(
+                        runtime_anterior=confirmado,
+                        endereco_texto=sugestao.endereco_formatado,
+                        cep=sugestao.cep,
+                        place_id_confirmado=sugestao.place_id,
+                        numero_confirmado=sugestao.numero,
+                    )
+                    st.session_state[_RESULTADO_KEY] = atualizado
+                    st.rerun()
+                except _ERROS_RUNTIME_SEGURO:
+                    st.error(
+                        "Não foi possível validar esta entrega. "
+                        "Nenhuma taxa foi presumida."
+                    )
+            if st.button("Não, corrigir"):
+                st.session_state[_RESULTADO_KEY] = ResultadoRuntimeAssistente(
+                    contexto=runtime_resultado.contexto,
+                    resultado=replace(
+                        resultado,
+                        estado=EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+                        mensagem="Me passa o CEP e o número do imóvel.",
+                        carrinho=replace(
+                            carrinho,
+                            endereco_sugerido=None,
+                            endereco_confirmado=False,
+                        ),
+                    ),
+                )
+                st.rerun()
+        return
+
     if resultado.estado is EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA:
         st.info(
-            "Entrega exige endereço validado pelo Google Maps e política de área "
-            "da unidade antes da confirmação do pedido."
-        )
-        endereco = st.text_input(
-            "Endereço completo de entrega",
-            value=carrinho.endereco_solicitado or "",
-            placeholder="Rua, número, bairro, cidade - UF, CEP",
-            key="assistente_v1_endereco_entrega",
+            "Informe CEP e número. O endereço encontrado será confirmado "
+            "antes de calcular taxa e prazo."
         )
         cep = st.text_input(
             "CEP",
-            value="",
+            value=carrinho.endereco_cep_solicitado or "",
             placeholder="00000-000",
             key="assistente_v1_cep_entrega",
         )
+        numero = st.text_input(
+            "Número do imóvel",
+            value=carrinho.endereco_numero_solicitado or "",
+            placeholder="123",
+            key="assistente_v1_numero_entrega",
+        )
         customer_context = runtime_resultado.contexto.customer_context
-        if (
-            customer_context is not None
-            and customer_context.possui_endereco_salvo
-        ):
+        if customer_context is not None and customer_context.possui_endereco_salvo:
             st.caption(
                 "Existe um endereço anteriormente validado para este cliente "
                 "nesta unidade. Ele só será reutilizado após confirmação explícita."
@@ -295,20 +349,38 @@ def render_assistente_atendimento_v1(
                         "O endereço salvo não pôde ser reutilizado com segurança. "
                         "Informe e valide o endereço novamente."
                     )
-        if st.button("Validar endereço, área, taxa e ETA", type="primary"):
+        if st.button("Consultar endereço", type="primary"):
             try:
-                atualizado = runtime.cotar_entrega(
+                sugestao = runtime.consultar_endereco_entrega(
                     runtime_anterior=runtime_resultado,
-                    endereco_texto=endereco,
                     cep=cep,
+                    numero=numero,
                 )
-                st.session_state[_RESULTADO_KEY] = atualizado
+                st.session_state[_RESULTADO_KEY] = ResultadoRuntimeAssistente(
+                    contexto=runtime_resultado.contexto,
+                    resultado=replace(
+                        resultado,
+                        estado=(
+                            EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
+                        ),
+                        mensagem=(
+                            f"Encontrei: {sugestao.rotulo_confirmacao}. "
+                            "É esse o endereço de entrega?"
+                        ),
+                        carrinho=replace(
+                            carrinho,
+                            endereco_cep_solicitado=sugestao.cep,
+                            endereco_numero_solicitado=sugestao.numero,
+                            endereco_sugerido=sugestao,
+                            endereco_confirmado=False,
+                        ),
+                    ),
+                )
                 st.rerun()
             except _ERROS_RUNTIME_SEGURO:
                 st.error(
-                    "Não foi possível validar esta entrega. Nenhuma taxa, ETA ou "
-                    "pedido foi presumido. Confira endereço/CEP e a configuração "
-                    "Google Maps/áreas da unidade."
+                    "Não encontrei um único endereço compatível com esse "
+                    "CEP e número. Confira os dados ou informe a rua."
                 )
         return
 
@@ -336,9 +408,7 @@ def render_assistente_atendimento_v1(
                     if resultado.checkout.pagamento_status is not None
                     else "pendente"
                 )
-                st.write(
-                    f"Pagamento: {resultado.checkout.pagamento_id} — **{status}**"
-                )
+                st.write(f"Pagamento: {resultado.checkout.pagamento_id} — **{status}**")
         return
 
     if resultado.estado is EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO:
@@ -460,9 +530,7 @@ def render_assistente_atendimento_v1(
                     runtime_anterior=runtime_resultado,
                     metodo=novo_metodo,
                     valor_para_troco=(
-                        Decimal(str(novo_troco))
-                        if novo_troco is not None
-                        else None
+                        Decimal(str(novo_troco)) if novo_troco is not None else None
                     ),
                 )
                 st.session_state[_RESULTADO_KEY] = atualizado
@@ -486,9 +554,7 @@ def render_assistente_atendimento_v1(
                 confirmacao_cliente=confirmado,
                 fingerprint_confirmado=carrinho.fingerprint,
                 metodo=carrinho.pagamento.metodo,
-                idempotency_key=str(
-                    st.session_state.get(_IDEMPOTENCIA_KEY) or uuid4()
-                ),
+                idempotency_key=str(st.session_state.get(_IDEMPOTENCIA_KEY) or uuid4()),
             )
             st.session_state[_RESULTADO_KEY] = ResultadoRuntimeAssistente(
                 contexto=runtime_resultado.contexto,

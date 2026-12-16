@@ -16,6 +16,7 @@ from application.assistente_channel_runtime import (
 from core.assistente_atendimento.atendimento_modelos import (
     CarrinhoAtendimento,
     CotacaoEntregaAtendimento,
+    EnderecoSugeridoAtendimento,
     EstadoAtendimento,
     ItemCarrinhoAtendimento,
     ModalidadePedidoAtendimento,
@@ -137,7 +138,26 @@ class RuntimeFake:
             ),
         )
 
-    def cotar_entrega(self, *, runtime_anterior, endereco_texto, cep):
+    def consultar_endereco_entrega(
+        self, *, runtime_anterior, cep, numero, endereco_texto=None
+    ):
+        return EnderecoSugeridoAtendimento(
+            tenant_id=TENANT,
+            unidade_id=UNIDADE,
+            cep=cep,
+            numero=numero,
+            logradouro="Rua das Palmeiras Fictícia",
+            bairro="Jardim Exemplo",
+            cidade="Cidade Exemplo",
+            uf="SP",
+            endereco_formatado=(
+                f"Rua das Palmeiras Fictícia, {numero}, Jardim Exemplo, "
+                f"Cidade Exemplo - SP, {cep[:5]}-{cep[5:]}"
+            ),
+            place_id="place-ficticio",
+        )
+
+    def cotar_entrega(self, *, runtime_anterior, endereco_texto, cep, place_id_confirmado=None, numero_confirmado=None):
         if self.cotar_erro:
             raise ErroDelivery(self.cotar_erro)
         return runtime_anterior
@@ -161,8 +181,8 @@ def _canal(fake):
 
 def test_t14_resumo_com_taxa_endereco_e_eta():
     entrega = CotacaoEntregaAtendimento(
-        endereco_formatado="Rua Teste, 123",
-        cep="06401000",
+        endereco_formatado="Rua das Palmeiras Fictícia, 123",
+        cep="99999000",
         place_id="x",
         latitude=0,
         longitude=0,
@@ -178,7 +198,9 @@ def test_t14_resumo_com_taxa_endereco_e_eta():
     resumo = _resumo_pedido(
         _carrinho(entrega=entrega, modalidade=ModalidadePedidoAtendimento.ENTREGA)
     )
-    assert "Taxa de entrega: R$ 7.00" in resumo and "Rua Teste" in resumo
+    assert (
+        "Taxa de entrega: R$ 7.00" in resumo and "Rua das Palmeiras Fictícia" in resumo
+    )
     assert "30 a 45 min" in resumo and "Total: R$ 56.90" in resumo
 
 
@@ -190,10 +212,14 @@ def test_t14_fora_da_area_oferece_retirada_sem_silencio():
     )
     atual = canal._avancar(
         runtime=runtime,
-        texto="Rua Longe, 999, Bairro, CEP 06401-000",
+        texto="Rua das Palmeiras Fictícia, 999, Jardim Exemplo, CEP 99999-000",
         recipient=TEL,
         mensagem_id="m2",
     )
+    assert atual.resultado.estado is (
+        EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
+    )
+    atual = canal._avancar(runtime=atual, texto="sim", recipient=TEL, mensagem_id="m2b")
     assert "fora da nossa área" in atual.resultado.mensagem
     assert "Retirada" in atual.resultado.mensagem
     assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA
@@ -283,7 +309,7 @@ def test_t17_devolver_a_ia_retoma_do_carrinho():
     }
     payload, estado = _estado_runtime_devolvido(state)
     assert estado == EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA.value
-    assert "endereço completo" in payload["resultado"]["mensagem"]
+    assert "CEP e o número" in payload["resultado"]["mensagem"]
     state["resultado"]["carrinho"]["pagamento"] = {
         "metodo": "dinheiro",
         "valor_para_troco": "100.00",

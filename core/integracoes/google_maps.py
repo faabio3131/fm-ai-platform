@@ -86,6 +86,10 @@ class ResultadoGeocodificacao:
     bairro: str | None = None
     cidade: str | None = None
     uf: str | None = None
+    parcial: bool = False
+    tipo_localizacao: str | None = None
+    tipos: tuple[str, ...] = ()
+    quantidade_resultados: int = 1
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -224,7 +228,14 @@ class GoogleMapsAdapter:
             return "INVALID_REQUEST"
         return status
 
-    def geocodificar(self, endereco: str) -> ResultadoGeocodificacao:
+    def geocodificar_candidatos(
+        self, endereco: str
+    ) -> tuple[ResultadoGeocodificacao, ...]:
+        """Todos os candidatos do provedor, com precisão explícita.
+
+        Quem decide se há um único endereço compatível é o caso de uso;
+        o adapter não escolhe silenciosamente o primeiro resultado.
+        """
         texto = endereco.strip()
         if not texto:
             raise ErroGoogleMaps("endereco obrigatorio")
@@ -242,27 +253,52 @@ class GoogleMapsAdapter:
             motivo = self._classificar_erro_geocoding(payload)
             raise ErroGoogleMaps(f"geocodificacao Google Maps: {motivo}")
         resultados = payload.get("results")
+        if not isinstance(resultados, list) or not resultados:
+            raise ErroGoogleMaps("resposta de geocodificacao incompleta")
+        candidatos: list[ResultadoGeocodificacao] = []
         try:
-            primeiro = resultados[0]  # type: ignore[index]
-            if not isinstance(primeiro, Mapping):
-                raise TypeError("resultado invalido")
-            local = primeiro["geometry"]["location"]
-            componentes = self._componentes_endereco(primeiro)
-            return ResultadoGeocodificacao(
-                endereco_formatado=str(primeiro["formatted_address"]),
-                coordenada=Coordenada(
-                    latitude=float(local["lat"]), longitude=float(local["lng"])
-                ),
-                place_id=str(primeiro["place_id"]),
-                cep=componentes.get("cep"),
-                logradouro=componentes.get("logradouro"),
-                numero=componentes.get("numero"),
-                bairro=componentes.get("bairro"),
-                cidade=componentes.get("cidade"),
-                uf=componentes.get("uf"),
-            )
-        except (IndexError, KeyError, TypeError, ValueError) as exc:
+            for item in resultados:
+                if not isinstance(item, Mapping):
+                    raise TypeError("resultado invalido")
+                geometria = item["geometry"]
+                local = geometria["location"]
+                componentes = self._componentes_endereco(item)
+                tipos_brutos = item.get("types")
+                tipos = (
+                    tuple(str(tipo) for tipo in tipos_brutos)
+                    if isinstance(tipos_brutos, list)
+                    else ()
+                )
+                candidatos.append(
+                    ResultadoGeocodificacao(
+                        endereco_formatado=str(item["formatted_address"]),
+                        coordenada=Coordenada(
+                            latitude=float(local["lat"]),
+                            longitude=float(local["lng"]),
+                        ),
+                        place_id=str(item["place_id"]),
+                        cep=componentes.get("cep"),
+                        logradouro=componentes.get("logradouro"),
+                        numero=componentes.get("numero"),
+                        bairro=componentes.get("bairro"),
+                        cidade=componentes.get("cidade"),
+                        uf=componentes.get("uf"),
+                        parcial=bool(item.get("partial_match")),
+                        tipo_localizacao=(
+                            str(geometria.get("location_type"))
+                            if geometria.get("location_type")
+                            else None
+                        ),
+                        tipos=tipos,
+                        quantidade_resultados=len(resultados),
+                    )
+                )
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise ErroGoogleMaps("resposta de geocodificacao incompleta") from exc
+        return tuple(candidatos)
+
+    def geocodificar(self, endereco: str) -> ResultadoGeocodificacao:
+        return self.geocodificar_candidatos(endereco)[0]
 
     def calcular_rota(
         self, *, origem: Coordenada, destino: Coordenada

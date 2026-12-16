@@ -29,6 +29,7 @@ class EnderecoClienteResolvido:
     place_id: str
     latitude: Decimal
     longitude: Decimal
+    numero: str = ""
 
 
 class EncryptedSQLAlchemyAddressStore:
@@ -66,19 +67,24 @@ class EncryptedSQLAlchemyAddressStore:
         place_id: str,
         latitude: Decimal,
         longitude: Decimal,
+        numero: str = "",
     ) -> dict[str, str]:
         endereco = " ".join(endereco_formatado.split())
         cep_norm = "".join(ch for ch in cep if ch.isdigit())
         place = place_id.strip()
         if not endereco or len(cep_norm) != 8 or not place:
             raise ValueError("endereco_validado_invalido")
-        return {
+        payload = {
             "endereco_formatado": endereco,
             "cep": cep_norm,
             "place_id": place,
             "latitude": str(Decimal(latitude)),
             "longitude": str(Decimal(longitude)),
         }
+        numero_limpo = " ".join(str(numero or "").split()).strip()
+        if numero_limpo:
+            payload["numero"] = numero_limpo
+        return payload
 
     def _hash(
         self,
@@ -109,6 +115,7 @@ class EncryptedSQLAlchemyAddressStore:
         place_id: str,
         latitude: Decimal,
         longitude: Decimal,
+        numero: str = "",
         agora: datetime | None = None,
     ) -> str:
         self._autorizar_edicao(contexto)
@@ -123,6 +130,7 @@ class EncryptedSQLAlchemyAddressStore:
             place_id=place_id,
             latitude=latitude,
             longitude=longitude,
+            numero=numero,
         )
         valor_hash = self._hash(
             tenant_id=contexto.tenant_id,
@@ -240,4 +248,5 @@ class EncryptedSQLAlchemyAddressStore:
             place_id=str(payload["place_id"]),
             latitude=Decimal(str(payload["latitude"])),
             longitude=Decimal(str(payload["longitude"])),
+            numero=str(payload.get("numero") or ""),
         )

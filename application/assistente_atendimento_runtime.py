@@ -17,6 +17,7 @@ from application.ai_router_runtime import construir_ai_model_router
 from application.assistente_handoff_transacoes import HandoffAssistenteTransacionalV1
 from core.ai_router import CapabilityIA, ConteudoAudioIA, SolicitacaoIA
 from core.assistente_atendimento.atendimento_modelos import (
+    EnderecoSugeridoAtendimento,
     EstadoAtendimento,
     ModalidadePedidoAtendimento,
     MomentoPagamentoAtendimento,
@@ -51,6 +52,7 @@ from infra.assistente_atendimento.contexto_cliente_sqlalchemy import (
     ContextoClienteAtendimentoSQLAlchemy,
 )
 from infra.assistente_atendimento.entrega_maps import (
+    ConsultorEnderecoEntregaGoogleMaps,
     CotadorEntregaAssistenteGoogleMaps,
 )
 from infra.crm.enderecos_sqlalchemy import EncryptedSQLAlchemyAddressStore
@@ -79,8 +81,7 @@ def _contexto_agente(contexto_solicitante: ContextoExecucao) -> ContextoExecucao
         solicitado_em=contexto_solicitante.solicitado_em,
         origem="assistente_atendimento_v1",
         causation_id=(
-            contexto_solicitante.causation_id
-            or contexto_solicitante.correlation_id
+            contexto_solicitante.causation_id or contexto_solicitante.correlation_id
         ),
         request_id=contexto_solicitante.request_id,
         metadata=(("solicitante_usuario_id", contexto_solicitante.usuario_id),),
@@ -154,8 +155,7 @@ def _prompt_interpretacao(
     contexto_conversa: str | None = None,
 ) -> str:
     menu = "\n".join(
-        f"- {produto.nome} | R$ {produto.preco:.2f}"
-        for produto in catalogo
+        f"- {produto.nome} | R$ {produto.preco:.2f}" for produto in catalogo
     )
     contexto_txt = (
         "CONTEXTO DA CONVERSA (já coletado; não repergunte nem "
@@ -380,6 +380,7 @@ class RuntimeAssistenteAtendimentoV1:
             or runtime.resultado.estado
             is not EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
             or not carrinho.endereco_solicitado
+            or not carrinho.endereco_confirmado
         ):
             return runtime
         cep = _cep_no_texto(carrinho.endereco_solicitado)
@@ -435,17 +436,25 @@ class RuntimeAssistenteAtendimentoV1:
                     modalidade=ModalidadePedidoAtendimento.INDEFINIDA,
                     endereco_solicitado=None,
                     entrega=None,
+                    endereco_cep_solicitado=None,
+                    endereco_numero_solicitado=None,
+                    endereco_sugerido=None,
+                    endereco_confirmado=False,
                 )
             else:
                 mensagem = (
                     "Não consegui validar esse endereço agora. "
-                    "Me manda o endereço completo numa mensagem só "
-                    "(rua, número, bairro e CEP) que eu tento de novo. "
+                    "Me passa o CEP e o número do imóvel que eu tento "
+                    "de novo. "
                     "Se preferir, responda retirada."
                 )
                 estado = EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
                 carrinho_limpo = replace(
-                    carrinho, endereco_solicitado=None, entrega=None
+                    carrinho,
+                    endereco_solicitado=None,
+                    entrega=None,
+                    endereco_sugerido=None,
+                    endereco_confirmado=False,
                 )
             return ResultadoRuntimeAssistente(
                 contexto=runtime.contexto,
@@ -506,10 +515,18 @@ class RuntimeAssistenteAtendimentoV1:
             )
             sem_historico = raw is None and _texto_pede_historico(texto_interpretacao)
             if sem_historico:
-                raw = json.dumps({"cliente_nome": "Cliente", "itens": [],
-                    "resposta_cliente": "sem histórico",
-                    "modalidade": "indefinida", "endereco_texto": None,
-                    "pagamento": None, "troco_para": None}, ensure_ascii=False)
+                raw = json.dumps(
+                    {
+                        "cliente_nome": "Cliente",
+                        "itens": [],
+                        "resposta_cliente": "sem histórico",
+                        "modalidade": "indefinida",
+                        "endereco_texto": None,
+                        "pagamento": None,
+                        "troco_para": None,
+                    },
+                    ensure_ascii=False,
+                )
             if raw is None:
                 secret_store = EncryptedSQLAlchemySecretStore(db)
                 router = construir_ai_model_router(
@@ -554,11 +571,17 @@ class RuntimeAssistenteAtendimentoV1:
         )
         if sem_historico:
             from dataclasses import replace as _replace
+
             runtime = ResultadoRuntimeAssistente(
                 contexto=runtime.contexto,
-                resultado=_replace(runtime.resultado, mensagem=(
-                    "Não achei um pedido anterior seu aqui nesta loja. "
-                    + runtime.resultado.mensagem)))
+                resultado=_replace(
+                    runtime.resultado,
+                    mensagem=(
+                        "Não achei um pedido anterior seu aqui nesta loja. "
+                        + runtime.resultado.mensagem
+                    ),
+                ),
+            )
         if cliente.cliente_ref is not None:
             return self._tentar_cotacao_do_texto(runtime)
         return runtime
@@ -708,7 +731,9 @@ class RuntimeAssistenteAtendimentoV1:
         finally:
             db.close()
 
-        novo_contexto, novo_resultado = self._servico_do_runtime(runtime_anterior).concluir_cadastro_cliente(
+        novo_contexto, novo_resultado = self._servico_do_runtime(
+            runtime_anterior
+        ).concluir_cadastro_cliente(
             contexto_anterior=runtime_anterior.contexto,
             resultado=runtime_anterior.resultado,
             cliente_ref=cliente.cliente_ref,
@@ -851,9 +876,7 @@ class RuntimeAssistenteAtendimentoV1:
     def opcoes_pagamento(
         self, runtime_anterior: ResultadoRuntimeAssistente
     ) -> OpcoesPagamentoAtendimento:
-        return self._opcoes_pagamento(
-            runtime_anterior.contexto.contexto_execucao
-        )
+        return self._opcoes_pagamento(runtime_anterior.contexto.contexto_execucao)
 
     def verificar_pagamento_online(
         self,
@@ -925,9 +948,7 @@ class RuntimeAssistenteAtendimentoV1:
         carrinho = runtime_anterior.resultado.carrinho
         if checkout is None or checkout.pagamento_id is None or carrinho is None:
             return runtime_anterior
-        pagador = (
-            carrinho.pagamento.pagador if carrinho.pagamento else None
-        )
+        pagador = carrinho.pagamento.pagador if carrinho.pagamento else None
         metodo = (
             carrinho.pagamento.metodo
             if carrinho.pagamento is not None
@@ -958,24 +979,18 @@ class RuntimeAssistenteAtendimentoV1:
                 and cobranca.expira_em is None
                 and checkout.cobranca is not None
             ):
-                cobranca = replace(
-                    cobranca, expira_em=checkout.cobranca.expira_em
-                )
+                cobranca = replace(cobranca, expira_em=checkout.cobranca.expira_em)
             novo_checkout = replace(
                 checkout,
                 pagamento_id=regerada.pagamento_id,
-                pagamento_status=PagamentoStatus(
-                    regerada.pagamento_status
-                ),
+                pagamento_status=PagamentoStatus(regerada.pagamento_status),
                 pedido_status=regerada.pedido_status,
                 cobranca=cobranca,
                 cobranca_erro=None,
                 idempotente=regerada.idempotente,
             )
         except ErroCobrancaOnline as exc:
-            novo_checkout = replace(
-                checkout, cobranca=None, cobranca_erro=str(exc)
-            )
+            novo_checkout = replace(checkout, cobranca=None, cobranca_erro=str(exc))
         atualizado = self._servico_do_runtime(
             runtime_anterior
         ).registrar_cobranca_atualizada(
@@ -1053,12 +1068,44 @@ class RuntimeAssistenteAtendimentoV1:
             resultado=atualizado,
         )
 
+    def consultar_endereco_entrega(
+        self,
+        *,
+        runtime_anterior: ResultadoRuntimeAssistente,
+        cep: str,
+        numero: str,
+        endereco_texto: str | None = None,
+    ) -> EnderecoSugeridoAtendimento:
+        """Consulta Maps da plataforma sem cotar nem salvar endereço."""
+        contexto = runtime_anterior.contexto.contexto_execucao
+        carrinho = runtime_anterior.resultado.carrinho
+        if carrinho is not None and (
+            carrinho.tenant_id != contexto.tenant_id
+            or carrinho.unidade_id != contexto.unidade_id
+        ):
+            raise ErroAssistenteAtendimento("recurso_indisponivel")
+        db = self._session_factory()
+        try:
+            return ConsultorEnderecoEntregaGoogleMaps(
+                db,
+                secret_store=EncryptedSQLAlchemySecretStore(db),
+            ).consultar(
+                contexto=contexto,
+                cep=cep,
+                numero=numero,
+                endereco_texto=endereco_texto,
+            )
+        finally:
+            db.close()
+
     def cotar_entrega(
         self,
         *,
         runtime_anterior: ResultadoRuntimeAssistente,
         endereco_texto: str,
         cep: str,
+        place_id_confirmado: str | None = None,
+        numero_confirmado: str | None = None,
     ) -> ResultadoRuntimeAssistente:
         cliente_ref = runtime_anterior.contexto.cliente.cliente_ref
         if cliente_ref is None:
@@ -1076,6 +1123,8 @@ class RuntimeAssistenteAtendimentoV1:
                 cliente_ref=cliente_ref,
                 endereco_texto=endereco_texto,
                 cep_informado=cep,
+                place_id_confirmado=place_id_confirmado,
+                numero_confirmado=numero_confirmado,
             )
             EncryptedSQLAlchemyAddressStore(db).armazenar_validado(
                 contexto=contexto,
@@ -1083,6 +1132,7 @@ class RuntimeAssistenteAtendimentoV1:
                 endereco_formatado=cotacao.endereco_formatado,
                 cep=cotacao.cep,
                 place_id=cotacao.place_id,
+                numero=cotacao.numero,
                 latitude=Decimal(str(cotacao.latitude)),
                 longitude=Decimal(str(cotacao.longitude)),
             )
@@ -1138,16 +1188,30 @@ class RuntimeAssistenteAtendimentoV1:
             )
         finally:
             db.close()
+        resultado_confirmado = runtime_anterior.resultado
+        if resultado_confirmado.carrinho is not None:
+            resultado_confirmado = replace(
+                resultado_confirmado,
+                carrinho=replace(
+                    resultado_confirmado.carrinho,
+                    endereco_solicitado=endereco.endereco_formatado,
+                    endereco_cep_solicitado=endereco.cep,
+                    endereco_sugerido=None,
+                    endereco_confirmado=True,
+                ),
+            )
         return self.cotar_entrega(
             runtime_anterior=ResultadoRuntimeAssistente(
                 contexto=replace(
                     runtime_anterior.contexto,
                     customer_context=customer_context,
                 ),
-                resultado=runtime_anterior.resultado,
+                resultado=resultado_confirmado,
             ),
             endereco_texto=endereco.endereco_formatado,
             cep=endereco.cep,
+            place_id_confirmado=endereco.place_id,
+            numero_confirmado=endereco.numero or None,
         )
 
     def recuperar_contexto_handoff(

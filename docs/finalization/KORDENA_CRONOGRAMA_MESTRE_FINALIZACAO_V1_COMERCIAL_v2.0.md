@@ -590,3 +590,20 @@ KORDENA_V1_COMMERCIAL_READY = TRUE
 # 24. PRÓXIMO PROJETO APÓS O FECHAMENTO
 
 Depois de o Kordena V1 estar comercialmente pronto e o NFCore estar finalizado/homologado, abrir `CRONOGRAMA MESTRE — KORDENA → NFCORE CUTOVER`. Nada disso pertence ao cronograma atual.
+
+---
+
+## Atendente WhatsApp — endereço por CEP + número (16/12/2026)
+
+- Base: `production@5ee8dd60636c487bda2b764486f2572a2e8568a0`; branch `fix/atendente-endereco-cep-numero`.
+- Ao escolher entrega, a atendente pede CEP e número do imóvel, juntos ou em mensagens separadas; número puro nessa etapa é o imóvel, não opção do cardápio.
+- A consulta usa o Google Maps gerenciado pela FM (escopo de plataforma do Command). Só sugere endereço quando há um único candidato completo, com CEP e número exatos, sem `partial_match` e com `location_type=ROOFTOP`.
+- A sugestão é apresentada para confirmação explícita (“Sim, confirmar” / “Não, corrigir”, aceitando respostas naturais). Cotação de taxa/prazo e salvamento como endereço validado só acontecem depois do aceite.
+- Resultado parcial, aproximado, ambíguo, divergente ou Maps indisponível falha fechado: não adivinha, não cota e pede só o dado que falta. A consulta postal de ajuda envia somente o CEP; a rua retornada nunca é prova do imóvel e só monta nova consulta ao Maps.
+- Recusa/correção descarta a sugestão anterior e reaproveita apenas CEP/número ainda válidos. “Sim” genérico fora da etapa de confirmação não confirma sugestão antiga nem endereço salvo de outra etapa. Sugestão é isolada por tenant/unidade.
+- Link do cardápio ficou fora desta mudança, para revisão separada.
+- Cotação vinculada ao `place_id` exato confirmado: se a segunda consulta ao Maps devolver outro imóvel com o mesmo CEP/número, a rota não é calculada; o novo endereço é apresentado e exige novo aceite. “Sim” citando a mensagem da proposta anterior não confirma proposta corrigida; ids Evolution normalizados (`evo:`) no envio e na citação, em texto e áudio.
+- Retorno tardio do provedor não regride estado: envio guarda conversa, mensagem de entrada, proposta e versão do estado; sucesso/erro só grava (id da proposta ou reenvio pendente) se essa origem ainda for a vigente, com verificação e gravação na mesma operação (CAS pela versão). Estado avançado registra só auditoria, sem regravar carrinho/proposta/metadados recentes nem deixar proposta antiga pendente.
+- Cotação pós-confirmação usa número estruturado confirmado + `place_id`, sem reler o número da string formatada do Maps (formato BR "Rua X, 123 - Bairro, ..." derrubava a confirmação). Consulta só com a rua inclui o número já coletado.
+- Gate offline executado com dados fictícios: `tests/unit/assistente_atendimento/` + Evolution = **197 passed**; fitness comercial da atendente = **14 passed**; Ruff nos arquivos da mudança = limpo.
+- **Pendente de prova real controlada** após merge/deploy autorizados, em número dedicado/tenant autorizado: CEP+número juntos e separados, confirmação, recusa/correção, taxa/prazo, pagamento na entrega, Central, aceite, KDS/ticket, expedição, entrega e caixa. Sem essa prova, não declarar homologação do fluxo.
