@@ -272,6 +272,72 @@ def test_p2b_cep_isolado_sem_endereco_pede_endereco():
     assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
 
 
+def test_p2c_cep_com_9_digitos_explica_e_nao_repete_pergunta():
+    """Transcrição real 16/12/2026 (Gorete): CEP com 9 dígitos caía em
+    loop repetindo "Só falta o CEP" sem dizer o que estava errado."""
+    fake = RuntimeFake()
+    canal = _canal(fake)
+    runtime = _runtime(EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA)
+    atual = canal._avancar(
+        runtime=runtime, texto="2", recipient=TELEFONE, mensagem_id="m2"
+    )
+    assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
+    atual = canal._avancar(
+        runtime=atual, texto="Rua teste 123", recipient=TELEFONE,
+        mensagem_id="m3",
+    )
+    assert "Só falta o CEP" in atual.resultado.mensagem
+    atual = canal._avancar(
+        runtime=atual, texto="080553090", recipient=TELEFONE,
+        mensagem_id="m4",
+    )
+    assert fake.cotacoes == []
+    assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
+    # Não repete a pergunta idêntica: explica que CEP tem 8 dígitos e
+    # mantém o endereço anotado, sem truncar/adivinhar o dígito a mais.
+    assert "8 dígitos" in atual.resultado.mensagem
+    assert "Rua teste 123" in atual.resultado.mensagem
+    # Corrigido o CEP, cota com o endereço guardado.
+    atual = canal._avancar(
+        runtime=atual, texto="08055-309", recipient=TELEFONE,
+        mensagem_id="m5",
+    )
+    assert fake.cotacoes == [("Rua teste 123 CEP 08055309", "08055309")]
+    assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO
+
+
+def test_p2d_cep_curto_ou_formatado_errado_tambem_explica():
+    for texto in ("0805530", "080553-090", "08055 3090"):
+        fake = RuntimeFake()
+        runtime = _runtime(
+            EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+            carrinho=_carrinho(
+                modalidade=ModalidadePedidoAtendimento.ENTREGA,
+                endereco_solicitado="Rua teste 123",
+            ),
+        )
+        atual = _canal(fake)._avancar(
+            runtime=runtime, texto=texto, recipient=TELEFONE,
+            mensagem_id="m2",
+        )
+        assert fake.cotacoes == [], texto
+        assert "8 dígitos" in atual.resultado.mensagem, texto
+
+
+def test_p2e_endereco_sem_tentativa_de_cep_mantem_pergunta_simples():
+    fake = RuntimeFake()
+    runtime = _runtime(
+        EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+        carrinho=_carrinho(modalidade=ModalidadePedidoAtendimento.ENTREGA),
+    )
+    atual = _canal(fake)._avancar(
+        runtime=runtime, texto="Rua teste 123", recipient=TELEFONE,
+        mensagem_id="m2",
+    )
+    assert "Só falta o CEP" in atual.resultado.mensagem
+    assert "8 dígitos" not in atual.resultado.mensagem
+
+
 # --- T1/T2: link na saudação (processar_mensagem com banco local) ----------
 
 

@@ -674,6 +674,21 @@ def _cep(texto: str) -> str | None:
     return "".join(encontrados[0])
 
 
+def _tentativa_cep(texto: str) -> str | None:
+    """Sequência de dígitos que parece tentativa de CEP (7–11 dígitos).
+
+    CEP válido tem 8; 9 dígitos (transcrição real 16/12/2026:
+    "080553090") não casa em _cep e, sem explicação, a atendente
+    repetia "Só falta o CEP" em loop. Nunca truncar/adivinhar qual
+    dígito sobra — quem corrige é o cliente.
+    """
+    for sequencia in re.findall(r"(?<!\d)\d(?:[\s-]?\d)+(?!\d)", texto):
+        digitos = re.sub(r"\D", "", sequencia)
+        if 7 <= len(digitos) <= 11:
+            return digitos
+    return None
+
+
 def _mensagem_snapshot(snapshot: SnapshotOperacionalAssistente) -> str:
     rotulos = {
         "criado": "recebido pela loja",
@@ -1558,9 +1573,32 @@ class RuntimeCanalWhatsAppV1:
                 else None
             )
             if cep is None:
-                if carrinho is not None and carrinho.endereco_solicitado:
+                tentativa = _tentativa_cep(texto)
+                if tentativa is not None and len(tentativa) == 8:
+                    # 8 dígitos com agrupamento fora do 00000-000
+                    # (ex.: "0805-5309"): é o CEP, sem adivinhar nada.
+                    cep = tentativa
+            if cep is None:
+                tentativa = _tentativa_cep(texto)
+                endereco_anotado = (
+                    carrinho.endereco_solicitado if carrinho else None
+                )
+                if tentativa is not None:
+                    # CEP tentado com tamanho errado: explicar em vez
+                    # de repetir a mesma pergunta (loop 16/12/2026).
+                    prefixo = (
+                        f"Anotei o endereço: {endereco_anotado}. "
+                        if endereco_anotado else ""
+                    )
                     mensagem = (
-                        f"Anotei o endereço: {carrinho.endereco_solicitado}. "
+                        f"{prefixo}Esse CEP veio com "
+                        f"{len(tentativa)} dígitos — o CEP tem 8 dígitos, "
+                        "no formato 00000-000. Confere e me manda só o "
+                        "CEP de novo para eu calcular a taxa de entrega?"
+                    )
+                elif endereco_anotado:
+                    mensagem = (
+                        f"Anotei o endereço: {endereco_anotado}. "
                         "Só falta o CEP para eu calcular a taxa de "
                         "entrega. Qual é o CEP?"
                     )
@@ -1570,9 +1608,14 @@ class RuntimeCanalWhatsAppV1:
                         "CEP (rua, número, bairro e CEP) para eu calcular "
                         "a taxa."
                     )
+                auditoria = runtime.resultado.auditoria
+                if tentativa is not None:
+                    auditoria = (*auditoria,
+                                 ("cep_invalido_digitos", str(len(tentativa))))
                 return ResultadoRuntimeAssistente(
                     contexto=runtime.contexto,
-                    resultado=replace(runtime.resultado, mensagem=mensagem),
+                    resultado=replace(runtime.resultado, mensagem=mensagem,
+                                      auditoria=auditoria),
                 )
             # P2: endereço guardado vence CEP isolado; sem endereço
             # nenhum, pede o endereço em vez de cotar só com o CEP.
