@@ -69,6 +69,8 @@ class IntencaoAtendimento:
     resposta_cliente: str
     modalidade: ModalidadePedidoAtendimento = ModalidadePedidoAtendimento.INDEFINIDA
     endereco_texto: str | None = None
+    pagamento: MetodoPagamento | None = None
+    troco_para: Decimal | None = None
 
     def __post_init__(self) -> None:
         if not self.cliente_nome.strip() or not self.resposta_cliente.strip():
@@ -81,6 +83,13 @@ class IntencaoAtendimento:
             and self.endereco_texto is not None
         ):
             raise ValueError("endereco_sem_modalidade_entrega")
+        if self.troco_para is not None:
+            if self.pagamento is not MetodoPagamento.DINHEIRO:
+                raise ValueError("troco_somente_para_dinheiro")
+            troco = Decimal(str(self.troco_para)).quantize(Decimal("0.01"))
+            if troco <= 0:
+                raise ValueError("valor_para_troco_invalido")
+            object.__setattr__(self, "troco_para", troco)
 
 
 @dataclass(frozen=True)
@@ -171,6 +180,7 @@ class CarrinhoAtendimento:
     endereco_solicitado: str | None = None
     entrega: CotacaoEntregaAtendimento | None = None
     pagamento: PreferenciaPagamentoAtendimento | None = None
+    cliente_nome: str | None = None
 
     def __post_init__(self) -> None:
         if self.modalidade is ModalidadePedidoAtendimento.ENTREGA:

@@ -144,10 +144,17 @@ def _prompt_interpretacao(
     nome_publico: str,
     mensagem: str,
     catalogo: tuple[ProdutoCatalogoAtendimento, ...],
+    contexto_conversa: str | None = None,
 ) -> str:
     menu = "\n".join(
         f"- {produto.nome} | R$ {produto.preco:.2f}"
         for produto in catalogo
+    )
+    contexto_txt = (
+        "CONTEXTO DA CONVERSA (já coletado; não repergunte nem "
+        f"descarte):\n{contexto_conversa.strip()}\n"
+        if contexto_conversa and contexto_conversa.strip()
+        else ""
     )
     return (
         f"Você é {nome_publico}, agente digital de atendimento do estabelecimento.\n"
@@ -163,13 +170,19 @@ def _prompt_interpretacao(
         "Se a mensagem for só saudação ou não pedir item nenhum, retorne "
         '"itens":[] e uma resposta acolhedora; o serviço apresenta o cardápio.\n'
         "Para modalidade, use somente retirada, entrega ou indefinida. "
-        "Só copie endereco_texto quando o próprio cliente informou endereço.\n"
+        "Só copie endereco_texto quando o próprio cliente informou endereço. "
+        "Se o cliente informou forma de pagamento, preencha pagamento com "
+        "pix, cartao_credito, cartao_debito, dinheiro ou "
+        "pagamento_na_entrega; troco_para só para dinheiro, quando ele "
+        "disser para quanto precisa de troco. Nunca invente dado que o "
+        "cliente não disse; campo não informado fica null.\n"
+        f"{contexto_txt}"
         "Retorne SOMENTE JSON puro, sem markdown, com exatamente este schema:\n"
         '{"cliente_nome":"nome informado ou Cliente",'
         '"itens":[{"nome_produto":"nome EXATO","quantidade":1}],'
         '"resposta_cliente":"resumo para conferência, sem afirmar pagamento",'
         '"modalidade":"retirada|entrega|indefinida",'
-        '"endereco_texto":null}\n'
+        '"endereco_texto":null,"pagamento":null,"troco_para":null}\n'
         f"CATÁLOGO AUTORIZADO:\n{menu}\n"
         f"MENSAGEM DO CLIENTE:\n{mensagem.strip()}"
     )
@@ -348,6 +361,7 @@ class RuntimeAssistenteAtendimentoV1:
         texto_interpretacao: str,
         nome_publico: str,
         entrada: EntradaAtendimento,
+        contexto_conversa: str | None = None,
     ) -> ResultadoRuntimeAssistente:
         db = self._session_factory()
         uow = UnitOfWorkV1.adotar_session(db)
@@ -398,6 +412,7 @@ class RuntimeAssistenteAtendimentoV1:
                             nome_publico=nome_publico,
                             mensagem=texto_interpretacao,
                             catalogo=catalogo,
+                            contexto_conversa=contexto_conversa,
                         ),
                     )
                 )
@@ -434,6 +449,7 @@ class RuntimeAssistenteAtendimentoV1:
         identificador_cliente: str,
         mensagem: str,
         nome_publico: str,
+        contexto_conversa: str | None = None,
     ) -> ResultadoRuntimeAssistente:
         if not identificador_cliente.strip() or not mensagem.strip():
             raise ValueError("cliente e mensagem são obrigatórios")
@@ -452,6 +468,7 @@ class RuntimeAssistenteAtendimentoV1:
             texto_interpretacao=entrada.texto_para_interpretacao,
             nome_publico=nome_publico,
             entrada=entrada,
+            contexto_conversa=contexto_conversa,
         )
 
     def transcrever_audio(
@@ -582,6 +599,29 @@ class RuntimeAssistenteAtendimentoV1:
                 contexto=novo_contexto,
                 resultado=novo_resultado,
             )
+        )
+
+    def aplicar_dados_coletados(
+        self,
+        *,
+        runtime_anterior: ResultadoRuntimeAssistente,
+        modalidade=None,
+        endereco_texto: str | None = None,
+        pagamento=None,
+        troco_para: Decimal | None = None,
+        cliente_nome: str | None = None,
+    ) -> ResultadoRuntimeAssistente:
+        atualizado = self._servico().aplicar_dados_coletados(
+            resultado=runtime_anterior.resultado,
+            modalidade=modalidade,
+            endereco_texto=endereco_texto,
+            pagamento=pagamento,
+            troco_para=troco_para,
+            cliente_nome=cliente_nome,
+        )
+        return ResultadoRuntimeAssistente(
+            contexto=runtime_anterior.contexto,
+            resultado=atualizado,
         )
 
     def responder_oferta(
