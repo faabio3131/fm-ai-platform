@@ -890,3 +890,56 @@ def test_evolution_retorno_tardio_a_nao_restaura_proposta_corrigida_b(
         assert resultado.estado == (
             EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA.value
         )
+
+
+@pytest.mark.parametrize("cep_malformado", ["9999900", "999990000"])
+def test_cep_malformado_nao_e_mascarado_por_cep_pendente(cep_malformado):
+    """Tentativa malformada avisa antes de consultar; nunca usa o antigo."""
+    fake = RuntimeFake()
+    canal = _canal(fake)
+    atual = _avancar(canal, _runtime(), "99999-000")
+    assert "número do imóvel" in atual.resultado.mensagem
+
+    atual = _avancar(canal, atual, f"{cep_malformado} número 123")
+
+    assert fake.consultas == []
+    assert fake.cotacoes == []
+    assert f"{len(cep_malformado)} dígitos" in atual.resultado.mensagem
+    assert "00000-000" in atual.resultado.mensagem
+    assert atual.resultado.carrinho.endereco_cep_solicitado is None
+    assert atual.resultado.carrinho.endereco_numero_solicitado == NUMERO
+    assert ("cep_invalido_digitos", str(len(cep_malformado))) in (
+        atual.resultado.auditoria
+    )
+
+    # Corrigido o CEP, o número preservado completa a consulta.
+    atual = _avancar(canal, atual, "99999-000")
+    assert fake.consultas == [(CEP, NUMERO, None)]
+
+
+def test_cep_valido_divergente_substitui_pendente_e_consulta_o_novo():
+    fake = RuntimeFake(
+        sugestoes=[replace(_sugestao(), cep="88888000")]
+    )
+    canal = _canal(fake)
+    atual = _avancar(canal, _runtime(), "99999-000")
+    atual = _avancar(canal, atual, "88888-000 número 123")
+
+    assert fake.consultas == [("88888000", NUMERO, None)]
+
+
+def test_correcao_cep_malformado_na_confirmacao_nao_reusa_sugestao():
+    fake = RuntimeFake()
+    canal = _canal(fake)
+    atual = _avancar(canal, _runtime(), "99999-000 número 123")
+    assert len(fake.consultas) == 1
+
+    atual = _avancar(canal, atual, "8888800 número 456")
+
+    assert len(fake.consultas) == 1
+    assert fake.cotacoes == []
+    assert "7 dígitos" in atual.resultado.mensagem
+    assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
+    assert atual.resultado.carrinho.endereco_sugerido is None
+    assert atual.resultado.carrinho.endereco_cep_solicitado is None
+    assert atual.resultado.carrinho.endereco_numero_solicitado == "456"

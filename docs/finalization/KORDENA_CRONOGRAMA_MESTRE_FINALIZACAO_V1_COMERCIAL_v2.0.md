@@ -607,3 +607,10 @@ Depois de o Kordena V1 estar comercialmente pronto e o NFCore estar finalizado/h
 - Cotação pós-confirmação usa número estruturado confirmado + `place_id`, sem reler o número da string formatada do Maps (formato BR "Rua X, 123 - Bairro, ..." derrubava a confirmação). Consulta só com a rua inclui o número já coletado.
 - Gate offline executado com dados fictícios: `tests/unit/assistente_atendimento/` + Evolution = **197 passed**; fitness comercial da atendente = **14 passed**; Ruff nos arquivos da mudança = limpo.
 - **Pendente de prova real controlada** após merge/deploy autorizados, em número dedicado/tenant autorizado: CEP+número juntos e separados, confirmação, recusa/correção, taxa/prazo, pagamento na entrega, Central, aceite, KDS/ticket, expedição, entrega e caixa. Sem essa prova, não declarar homologação do fluxo.
+
+## Atendente WhatsApp — CEP malformado não mascarado + log Maps (16/12/2026)
+
+- Base: `production@8a5d73741d6662c1a2242b201f32154d3e928efc`; branch `fix/cep-malformado-log-maps`, sem merge/deploy.
+- Na prova controlada pós-#290, CEP digitado com 7 dígitos foi ignorado em silêncio e valeu o CEP guardado de conversa anterior. Correção: tentativa de CEP malformada avisa o cliente e pede o CEP certo antes de consultar, tanto aguardando endereço quanto corrigindo a sugestão; CEP antigo é descartado, número/rua preservados. CEP válido divergente substitui o pendente.
+- Consulta ao Maps passa a registrar log estruturado sem PII (`consulta_endereco_maps`): código, variante, fallback postal, candidatos com `location_type`/`partial_match`/`types`/presença de componentes/confere CEP-número e motivo do provedor sanitizado. É a evidência para decidir, depois, qualquer mudança no critério — que nesta PR continua único/exato/completo/sem partial/`ROOFTOP`.
+- Gate offline e CI registrados na descrição da PR; prova real controlada segue pendente pós-merge/deploy autorizados.

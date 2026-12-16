@@ -367,3 +367,75 @@ def test_cotacao_formato_br_maps_usa_numero_estruturado_confirmado(monkeypatch):
     assert cotacao.numero == NUMERO
     assert cotacao.place_id == "place-ficticio-1"
     assert len(maps.rotas) == 1
+
+
+
+def test_log_consulta_maps_estruturado_sem_pii(monkeypatch, caplog):
+    import json
+    import logging
+
+    maps = MapsFake(
+        [
+            [
+                _candidato(
+                    tipo_localizacao="RANGE_INTERPOLATED",
+                    parcial=True,
+                    bairro=None,
+                )
+            ]
+        ]
+    )
+    with caplog.at_level(
+        logging.INFO, logger="infra.assistente_atendimento.entrega_maps"
+    ), pytest.raises(ErroAssistenteAtendimento):
+        _consultor(monkeypatch, maps).consultar(
+            contexto=_contexto(), cep=CEP, numero=NUMERO
+        )
+
+    registros = [
+        json.loads(r.getMessage().removeprefix("consulta_endereco_maps "))
+        for r in caplog.records
+        if r.getMessage().startswith("consulta_endereco_maps ")
+    ]
+    assert registros
+    ultimo = registros[-1]
+    assert ultimo["codigo"] == "endereco_maps_parcial"
+    assert ultimo["variante"] == "cep_numero"
+    assert ultimo["fallback_postal"] == "sem_logradouro_ou_indisponivel"
+    assert ultimo["quantidade_candidatos"] == 1
+    candidato = ultimo["candidatos"][0]
+    assert candidato["location_type"] == "RANGE_INTERPOLATED"
+    assert candidato["partial_match"] is True
+    assert candidato["types"] == ["street_address"]
+    assert candidato["componentes"]["bairro"] is False
+    assert candidato["componentes"]["logradouro"] is True
+    assert candidato["cep_confere"] is True
+    assert candidato["numero_confere"] is True
+    texto_log = caplog.text
+    for pii in (CEP, "99999-000", "Palmeiras", "place-ficticio", "Cidade Exemplo"):
+        assert pii not in texto_log
+
+
+def test_log_consulta_maps_motivo_provedor_sanitizado(monkeypatch, caplog):
+    import json
+    import logging
+
+    maps = MapsFake(
+        [ErroGoogleMaps("geocodificacao Google Maps: BILLING_NOT_ENABLED")]
+    )
+    with caplog.at_level(
+        logging.INFO, logger="infra.assistente_atendimento.entrega_maps"
+    ), pytest.raises(ErroAssistenteAtendimento) as erro:
+        _consultor(monkeypatch, maps).consultar(
+            contexto=_contexto(), cep=CEP, numero=NUMERO
+        )
+
+    assert erro.value.codigo == "endereco_maps_indisponivel"
+    registros = [
+        json.loads(r.getMessage().removeprefix("consulta_endereco_maps "))
+        for r in caplog.records
+        if r.getMessage().startswith("consulta_endereco_maps ")
+    ]
+    assert registros[-1]["codigo"] == "endereco_maps_indisponivel"
+    assert registros[-1]["motivo_provedor"] == "BILLING_NOT_ENABLED"
+    assert CEP not in caplog.text
