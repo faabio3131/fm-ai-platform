@@ -514,6 +514,7 @@ def verificar_cobranca_online(
                 session_factory=session_factory,
                 adapter_factory=factories.get("asaas"),
                 permissoes_exigidas=_PERMISSOES_VERIFICACAO,
+                retornar_divergencia=True,
             )
             status_provedor = resultado.status_provedor
         elif provedor == "picpay":
@@ -523,6 +524,7 @@ def verificar_cobranca_online(
                 session_factory=session_factory,
                 adapter_factory=factories.get("picpay"),
                 permissoes_exigidas=_PERMISSOES_VERIFICACAO,
+                retornar_divergencia=True,
             )
             status_provedor = resultado.status_provedor
         elif provedor == "pagarme":
@@ -532,6 +534,7 @@ def verificar_cobranca_online(
                 session_factory=session_factory,
                 adapter_factory=factories.get("pagarme"),
                 permissoes_exigidas=_PERMISSOES_VERIFICACAO,
+                retornar_divergencia=True,
             )
             status_provedor = resultado.status_provedor
         else:

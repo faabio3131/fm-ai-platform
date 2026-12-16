@@ -601,3 +601,30 @@ def test_t_d4_7_valor_divergente_nao_confirma_e_alerta_central():
             idempotency_key="central-d4-7",
         )
     assert exc.value.codigo == "pagamento_online_pendente"
+
+
+def test_verificacao_atendente_retorna_divergente_sem_confirmar():
+    """Regressão CI fiscal: PDV propaga 503 em valor divergente, mas a
+    verificação da atendente/cardápio recebe status "divergente" (sem
+    confirmar o pedido) para tratar na conversa."""
+    engine, factory = _factory()
+    _seed(engine)
+    fake = FakeAsaasAdapter()
+    preferencia = PreferenciaPagamentoAtendimento(
+        metodo=MetodoPagamento.PIX,
+        momento=MomentoPagamentoAtendimento.AGORA,
+        pagador=PAGADOR,
+    )
+    checkout = _checkout(factory, preferencia, chave="d4-divergente", fake=fake)
+    fake.status = "pago"
+    fake.divergente = True
+    verificacao = verificar_cobranca_online(
+        session_factory=factory,
+        contexto=_contexto(),
+        pagamento_id=checkout.pagamento_id,
+        adapter_factories={"asaas": FakeAsaasFactory(fake)},
+    )
+    assert verificacao.status_cobranca == "divergente"
+    pedido, pagamento = _pedido_pagamento(engine)
+    assert pagamento.status != "pago"
+    assert pedido.status == "aguardando_confirmacao"

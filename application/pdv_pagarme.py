@@ -178,7 +178,12 @@ def verificar_checkout_pagarme_pdv(
     *, contexto: ContextoExecucao, pagamento_id: str,
     session_factory: Callable[[], Session], adapter_factory: Any | None = None,
     permissoes_exigidas: frozenset[Permissao] | None = None,
+    retornar_divergencia: bool = False,
 ) -> ResultadoCheckoutPagarMe:
+    # Fail-closed por padrão (contrato PDV): valor divergente registra o
+    # alerta na Central e propaga o erro (503), nunca quita nem responde
+    # sucesso. Só a atendente/cardápio pede retornar_divergencia=True
+    # para tratar o status "divergente" sem confirmar o pedido.
     _permissoes(contexto, confirmar=True, permissoes_exigidas=permissoes_exigidas)
     factory = adapter_factory or PagarMeAdapterFactory()
     with UnitOfWorkV1(session_factory) as uow:
@@ -213,6 +218,8 @@ def verificar_checkout_pagarme_pdv(
                 referencia_externa=link_ref,
                 correlation_id=binding.correlation_id,
             )
+            if not retornar_divergencia:
+                raise
             payment = _pagamento(uow, contexto, pagamento_id)
             return ResultadoCheckoutPagarMe(
                 payment.id, "", "", "divergente",

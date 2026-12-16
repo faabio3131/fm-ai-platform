@@ -220,7 +220,12 @@ def verificar_pix_picpay_pdv(
     *, contexto: ContextoExecucao, pagamento_id: str,
     session_factory: Callable[[], Session], adapter_factory: Any | None = None,
     permissoes_exigidas: frozenset[Permissao] | None = None,
+    retornar_divergencia: bool = False,
 ) -> ResultadoPicPay:
+    # Fail-closed por padrão (contrato PDV): valor divergente registra o
+    # alerta na Central e propaga o erro (503), nunca liquida nem
+    # responde sucesso. Só a atendente/cardápio pede
+    # retornar_divergencia=True para tratar o status "divergente".
     _permissoes(contexto, confirmar=True, permissoes_exigidas=permissoes_exigidas)
     factory = adapter_factory or PicPayAdapterFactory()
     with UnitOfWorkV1(session_factory) as uow:
@@ -269,6 +274,8 @@ def verificar_pix_picpay_pdv(
                 motivo=str(exc),
                 correlation_id=contexto.correlation_id,
             )
+            if not retornar_divergencia:
+                raise
             payment = _pagamento(uow, contexto, pagamento_id)
             link = _vinculo(uow, contexto, pagamento_id)
             return ResultadoPicPay(

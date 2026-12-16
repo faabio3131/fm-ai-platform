@@ -19,6 +19,7 @@ from core.marketplaces.modelos import (
     ResponsavelEntregaMarketplace,
     StatusPedidoExterno,
 )
+from core.pagamentos.modelos_orm import PaymentsBase
 from core.pedidos.adaptador_sqlalchemy import RepositorioPedidosSQLAlchemy
 from core.pedidos.modelos_orm import OrdersBase
 from infra.eventos.modelos_orm import EventBusBase
@@ -44,6 +45,9 @@ def _factory():
     )
     SecurityBase.metadata.create_all(engine)
     OrdersBase.metadata.create_all(engine)
+    # D4: confirmar na Central consulta pagamentos_v1 (cobrança online
+    # pendente não vai à cozinha); a fixture precisa da tabela real.
+    PaymentsBase.metadata.create_all(engine)
     EventBusBase.metadata.create_all(engine)
     CoreRuntimeBase.metadata.create_all(engine)
     DeliveryBase.metadata.create_all(engine)
@@ -319,12 +323,12 @@ def test_marketplace_delivery_merchant_converge_para_entrega_propria() -> None:
 
 def test_marketplace_resync_atualiza_responsabilidade_sem_criar_segunda_entrega() -> None:
     factory = _factory()
-    base = dict(
-        id_externo="ifood-flex-1",
-        merchant_id="merchant-1",
-        status=StatusPedidoExterno.CONFIRMADO,
-        total=Decimal("30.00"),
-        itens=(
+    base = {
+        "id_externo": "ifood-flex-1",
+        "merchant_id": "merchant-1",
+        "status": StatusPedidoExterno.CONFIRMADO,
+        "total": Decimal("30.00"),
+        "itens": (
             ItemMarketplace(
                 item_id_externo="item-flex-1",
                 sku="SKU-FLEX",
@@ -333,10 +337,10 @@ def test_marketplace_resync_atualiza_responsabilidade_sem_criar_segunda_entrega(
                 preco_unitario=Decimal("30.00"),
             ),
         ),
-        atualizado_em=AGORA,
-        order_type="DELIVERY",
-        delivery_mode="DEFAULT",
-    )
+        "atualizado_em": AGORA,
+        "order_type": "DELIVERY",
+        "delivery_mode": "DEFAULT",
+    }
     with factory() as session:
         adapter = PedidosInternosMarketplaceSQLAlchemy(
             session,

@@ -240,7 +240,11 @@ def verificar_cobranca_asaas_pdv(
     session_factory: Callable[[], Session],
     adapter_factory: Any | None = None,
     permissoes_exigidas: frozenset[Permissao] | None = None,
+    retornar_divergencia: bool = False,
 ) -> ResultadoPagamentoAsaas:
+    # Fail-closed por padrão (contrato PDV), igual Pagar.me/PicPay:
+    # valor divergente alerta a Central e propaga o erro (503). Só a
+    # atendente/cardápio pede retornar_divergencia=True.
     _exigir(contexto, confirmar=True, permissoes_exigidas=permissoes_exigidas)
     try:
         with UnitOfWorkV1(session_factory) as uow:
@@ -294,6 +298,8 @@ def verificar_cobranca_asaas_pdv(
             motivo=str(exc),
             correlation_id=contexto.correlation_id,
         )
+        if not retornar_divergencia:
+            raise
         with UnitOfWorkV1(session_factory) as uow:
             pagamento = _pagamento(uow, contexto, pagamento_id)
             vinculo = _vinculo(uow, contexto, pagamento_id)
