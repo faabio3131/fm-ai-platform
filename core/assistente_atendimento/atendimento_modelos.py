@@ -209,6 +209,9 @@ class CotacaoEntregaAtendimento:
     sla_minutos: int
     sla_maxutos: int
     versao_area: int
+    # Número estruturado do imóvel cotado (não relido da string
+    # formatada); vazio só em cotação legada desserializada.
+    numero: str = ""
 
     def __post_init__(self) -> None:
         if any(
@@ -232,6 +235,9 @@ class CotacaoEntregaAtendimento:
         if self.versao_area < 1 or self.taxa < 0:
             raise ValueError("politica_entrega_atendimento_invalida")
         object.__setattr__(self, "cep", cep)
+        object.__setattr__(
+            self, "numero", " ".join(str(self.numero).split()).strip()
+        )
 
 
 @dataclass(frozen=True)

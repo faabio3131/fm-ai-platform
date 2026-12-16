@@ -157,7 +157,7 @@ class RuntimeFake:
             place_id="place-ficticio",
         )
 
-    def cotar_entrega(self, *, runtime_anterior, endereco_texto, cep, place_id_confirmado=None):
+    def cotar_entrega(self, *, runtime_anterior, endereco_texto, cep, place_id_confirmado=None, numero_confirmado=None):
         if self.cotar_erro:
             raise ErroDelivery(self.cotar_erro)
         return runtime_anterior

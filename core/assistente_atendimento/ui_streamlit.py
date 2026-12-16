@@ -285,6 +285,7 @@ def render_assistente_atendimento_v1(
                         endereco_texto=sugestao.endereco_formatado,
                         cep=sugestao.cep,
                         place_id_confirmado=sugestao.place_id,
+                        numero_confirmado=sugestao.numero,
                     )
                     st.session_state[_RESULTADO_KEY] = atualizado
                     st.rerun()

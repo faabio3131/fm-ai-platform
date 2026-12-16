@@ -76,6 +76,7 @@ from core.dominio.ids import (
 )
 from core.entrega.modelos_orm import EntregaORM, EventoEntregaORM
 from core.eventos.modelos import EnvelopeMensagem
+from core.integracoes.google_maps import ErroGoogleMaps
 from core.integracoes.provedores import (
     ErroProvedorExterno,
     MensagemWhatsAppEntrada,
@@ -165,6 +166,7 @@ def _serializar_carrinho(carrinho: CarrinhoAtendimento | None):
             "endereco_formatado": e.endereco_formatado,
             "cep": e.cep,
             "place_id": e.place_id,
+            "numero": e.numero,
             "latitude": e.latitude,
             "longitude": e.longitude,
             "distancia_metros": e.distancia_metros,
@@ -263,6 +265,7 @@ def _desserializar_carrinho(payload) -> CarrinhoAtendimento | None:
             endereco_formatado=str(entrega_payload["endereco_formatado"]),
             cep=str(entrega_payload["cep"]),
             place_id=str(entrega_payload["place_id"]),
+            numero=str(entrega_payload.get("numero") or ""),
             latitude=float(entrega_payload["latitude"]),
             longitude=float(entrega_payload["longitude"]),
             distancia_metros=int(entrega_payload["distancia_metros"]),
@@ -1721,6 +1724,7 @@ class RuntimeCanalWhatsAppV1:
                 endereco_texto=endereco_texto,
                 cep=sugestao.cep,
                 place_id_confirmado=sugestao.place_id,
+                numero_confirmado=sugestao.numero,
             )
         except ErroEnderecoConfirmadoDivergente as exc:
             # Maps devolveu outro imóvel (B) com mesmo CEP/número.
@@ -1802,9 +1806,11 @@ class RuntimeCanalWhatsAppV1:
         except (
             ErroDelivery,
             ErroAssistenteAtendimento,
+            ErroGoogleMaps,
             LookupError,
             ValueError,
         ) as exc:
+            # ErroGoogleMaps não pode virar silêncio na confirmação.
             codigo = getattr(exc, "codigo", None) or str(exc)
             carrinho_conf = confirmado.resultado.carrinho
             assert carrinho_conf is not None

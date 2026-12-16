@@ -672,5 +672,6 @@ Nenhum cliente real, trial, assinatura, billing real, usuário de homologação,
 - Parcial/ambíguo/divergente/indisponível: fail-closed, sem cotar, pedindo só o dado faltante. Consulta postal envia só o CEP e a rua é ajuda, nunca prova.
 - Cotação vinculada ao `place_id` confirmado; outro imóvel na segunda consulta exige novo aceite sem calcular rota. Citação da proposta anterior não confirma correção; ids Evolution normalizados (`evo:`) no envio e na citação, em texto e áudio.
 - Retorno tardio (sucesso/erro) da proposta antiga não restaura endereço corrigido: registro condicional à origem vigente (conversa/entrada/proposta/versão, CAS na mesma operação); estado avançado só audita.
-- Gate offline (dados fictícios): 195 testes da atendente/Evolution + 14 fitness comercial verdes; Ruff limpo nos arquivos alterados.
+- Cotação usa número estruturado confirmado + `place_id` (sem parser da string formatada BR do Maps); consulta só-rua inclui o número coletado.
+- Gate offline (dados fictícios): 197 testes da atendente/Evolution + 14 fitness comercial verdes; Ruff limpo nos arquivos alterados.
 - Pendência: prova real controlada autorizada pós-merge/deploy em número dedicado/tenant autorizado. Não declarar homologado antes disso.

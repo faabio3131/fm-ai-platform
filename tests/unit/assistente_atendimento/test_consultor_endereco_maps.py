@@ -280,3 +280,90 @@ def test_cotacao_vinculada_place_id_nao_cota_outro_imovel(monkeypatch):
     assert erro.value.sugestao.place_id == "place-ficticio-b"
     assert erro.value.sugestao.logradouro == "Rua dos Ipês Fictícia"
     assert maps.rotas == []
+
+
+def test_consulta_so_rua_inclui_numero_coletado(monkeypatch):
+    maps = MapsFake([[_candidato()]])
+    sugestao = _consultor(monkeypatch, maps).consultar(
+        contexto=_contexto(),
+        cep=CEP,
+        numero=NUMERO,
+        endereco_texto="Rua das Palmeiras Fictícia",
+    )
+
+    assert len(maps.consultas) == 1
+    assert "Rua das Palmeiras Fictícia" in maps.consultas[0]
+    assert "número 123" in maps.consultas[0]
+    assert "99999-000" in maps.consultas[0]
+    assert sugestao.numero == NUMERO
+
+
+def test_cotacao_formato_br_maps_usa_numero_estruturado_confirmado(monkeypatch):
+    from decimal import Decimal
+
+    from core.delivery.modelos import AreaEntrega, OrigemEntrega
+
+    endereco_br = (
+        "Rua das Palmeiras Fictícia, 123 - Jardim Exemplo, "
+        "Cidade Exemplo - SP, 99999-000, Brasil"
+    )
+
+    class MapsCotacaoFake(MapsFake):
+        def __init__(self):
+            super().__init__(
+                [[_candidato(endereco_formatado=endereco_br)]]
+            )
+            self.rotas = []
+
+        def geocodificar(self, endereco):
+            return _candidato(place_id="place-origem-ficticia")
+
+        def calcular_rota(self, *, origem, destino):
+            self.rotas.append((origem, destino))
+            return SimpleNamespace(distancia_metros=1500, eta_minutos=10)
+
+    maps = MapsCotacaoFake()
+    monkeypatch.setattr(entrega_maps, "_adapter_maps", lambda *_a, **_k: maps)
+    monkeypatch.setattr(
+        entrega_maps,
+        "obter_alcance",
+        lambda *_a, **_k: SimpleNamespace(validar_rota=lambda _d: None),
+    )
+    politica = SimpleNamespace(
+        obter_origem=lambda **_k: OrigemEntrega(
+            tenant_id="tenant-ficticio",
+            unidade_id="unidade-ficticia",
+            endereco_texto="Rua Origem Fictícia, 1",
+        ),
+        listar_areas=lambda **_k: [
+            AreaEntrega(
+                area_id="area-ficticia",
+                tenant_id="tenant-ficticio",
+                unidade_id="unidade-ficticia",
+                nome="Área Exemplo",
+                prefixos_cep=("99999",),
+                taxa=Decimal("5.00"),
+                sla_minutos=30,
+                sla_maxutos=45,
+                versao=1,
+            )
+        ],
+    )
+    monkeypatch.setattr(
+        entrega_maps,
+        "RepositorioPoliticaEntregaSQLAlchemy",
+        lambda _session: politica,
+    )
+    cotador = CotadorEntregaAssistenteGoogleMaps(object(), secret_store=object())
+    cotacao = cotador.cotar(
+        contexto=_contexto(),
+        cliente_ref="cliente-ficticio",
+        endereco_texto=endereco_br,
+        cep_informado=CEP,
+        numero_confirmado=NUMERO,
+        place_id_confirmado="place-ficticio-1",
+    )
+
+    assert cotacao.numero == NUMERO
+    assert cotacao.place_id == "place-ficticio-1"
+    assert len(maps.rotas) == 1

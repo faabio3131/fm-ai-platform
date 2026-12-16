@@ -235,6 +235,17 @@ class ConsultorEnderecoEntregaGoogleMaps:
         consultas: list[str] = []
         if endereco_texto and endereco_texto.strip():
             texto = " ".join(endereco_texto.split())
+            # Só a rua (fallback "qual é a rua?") não pode omitir o
+            # número já coletado: sem ele a consulta volta parcial e
+            # custa uma rodada extra pedindo o bairro.
+            if not re.search(
+                r"(?:n[uú]mero|n[º°.])\s*"
+                + re.escape(numero_limpo)
+                + r"(?!\d)",
+                texto,
+                flags=re.IGNORECASE,
+            ):
+                texto = f"{texto}, número {numero_limpo}"
             if cep_limpo not in re.sub(r"\D", "", texto):
                 texto = f"{texto}, CEP {cep_formatado}"
             consultas.append(texto)
@@ -311,6 +322,7 @@ class CotadorEntregaAssistenteGoogleMaps:
         endereco_texto: str,
         cep_informado: str,
         place_id_confirmado: str | None = None,
+        numero_confirmado: str | None = None,
     ) -> CotacaoEntregaAtendimento:
         if not cliente_ref.strip() or not endereco_texto.strip():
             raise ErroAssistenteAtendimento("endereco_entrega_incompleto")
@@ -336,17 +348,26 @@ class CotadorEntregaAssistenteGoogleMaps:
 
         origem_geo = maps.geocodificar(origem.endereco_texto)
         cep = cep_normalizado(cep_informado)
-        numero_match = re.search(
-            r"(?:^|[,;])\s*(?:n[uú]mero\s*|n[º°.]?\s*)?(\d{1,6}[A-Za-z]?)"
-            r"(?=\s*[,;]|\s*$)",
-            endereco_texto,
-            flags=re.IGNORECASE,
-        )
-        if numero_match is None:
-            raise ErroGoogleMaps("numero_entrega_nao_informado_em_campo_inequivoco")
+        # Número confirmado é dado estruturado da proposta aceita
+        # (junto do place_id): nunca reler da string formatada do
+        # Maps, cujo formato BR ("Rua X, 123 - Bairro, ...") não
+        # casa no parser de texto e derrubava a confirmação.
+        numero = " ".join(str(numero_confirmado or "").split()).strip()
+        if not numero:
+            numero_match = re.search(
+                r"(?:^|[,;])\s*(?:n[uú]mero\s*|n[º°.]?\s*)?(\d{1,6}[A-Za-z]?)"
+                r"(?=\s*[,;]|\s*$)",
+                endereco_texto,
+                flags=re.IGNORECASE,
+            )
+            if numero_match is None:
+                raise ErroGoogleMaps(
+                    "numero_entrega_nao_informado_em_campo_inequivoco"
+                )
+            numero = numero_match.group(1)
         candidatos = maps.geocodificar_candidatos(endereco_texto)
         compativeis = _compativeis_unicos(
-            candidatos, cep=cep, numero=numero_match.group(1)
+            candidatos, cep=cep, numero=numero
         )
         if len(compativeis) > 1:
             raise ErroGoogleMaps("endereco_maps_ambiguo")
@@ -355,7 +376,7 @@ class CotadorEntregaAssistenteGoogleMaps:
             # número divergente em validação de domicílio.
             raise ErroGoogleMaps(
                 _classificar_sem_compativel(
-                    candidatos, cep=cep, numero=numero_match.group(1)
+                    candidatos, cep=cep, numero=numero
                 )
             )
         destino_geo = compativeis[0]
@@ -370,7 +391,7 @@ class CotadorEntregaAssistenteGoogleMaps:
                     tenant_id=contexto.tenant_id,
                     unidade_id=contexto.unidade_id,
                     cep=cep,
-                    numero=numero_match.group(1),
+                    numero=numero,
                     logradouro=str(destino_geo.logradouro),
                     bairro=str(destino_geo.bairro),
                     cidade=str(destino_geo.cidade),
@@ -421,6 +442,7 @@ class CotadorEntregaAssistenteGoogleMaps:
             endereco_formatado=destino_geo.endereco_formatado,
             cep=endereco.cep,
             place_id=destino_geo.place_id,
+            numero=str(destino_geo.numero),
             latitude=destino_geo.coordenada.latitude,
             longitude=destino_geo.coordenada.longitude,
             distancia_metros=rota.distancia_metros,

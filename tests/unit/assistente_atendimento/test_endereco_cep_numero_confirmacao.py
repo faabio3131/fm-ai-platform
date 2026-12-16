@@ -171,9 +171,9 @@ class RuntimeFake:
         return _sugestao(numero=numero)
 
     def cotar_entrega(
-        self, *, runtime_anterior, endereco_texto, cep, place_id_confirmado=None
+        self, *, runtime_anterior, endereco_texto, cep, place_id_confirmado=None, numero_confirmado=None
     ):
-        self.cotacoes.append((endereco_texto, cep, place_id_confirmado))
+        self.cotacoes.append((endereco_texto, cep, place_id_confirmado, numero_confirmado))
         if self.divergente is not None:
             divergente, self.divergente = self.divergente, None
             raise ErroEnderecoConfirmadoDivergente(divergente)
@@ -258,6 +258,8 @@ def test_confirmacao_em_outro_turno_so_entao_cota(resposta):
     assert len(fake.cotacoes) == 1
     assert fake.cotacoes[0][1] == CEP
     assert "Rua das Palmeiras Fictícia, 123" in fake.cotacoes[0][0]
+    # Número estruturado da proposta confirmada, não relido da string.
+    assert fake.cotacoes[0][3] == NUMERO
     assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO
     assert atual.resultado.carrinho.endereco_confirmado is True
     assert atual.resultado.carrinho.endereco_sugerido is None
