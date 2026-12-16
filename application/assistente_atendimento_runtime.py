@@ -394,6 +394,12 @@ class RuntimeAssistenteAtendimentoV1:
                 contexto_cliente=customer_context,
                 catalogo=catalogo,
             )
+            sem_historico = raw is None and _texto_pede_historico(texto_interpretacao)
+            if sem_historico:
+                raw = json.dumps({"cliente_nome": "Cliente", "itens": [],
+                    "resposta_cliente": "sem histórico",
+                    "modalidade": "indefinida", "endereco_texto": None,
+                    "pagamento": None, "troco_para": None}, ensure_ascii=False)
             if raw is None:
                 secret_store = EncryptedSQLAlchemySecretStore(db)
                 router = construir_ai_model_router(
@@ -436,6 +442,13 @@ class RuntimeAssistenteAtendimentoV1:
                 catalogo=catalogo,
             ),
         )
+        if sem_historico:
+            from dataclasses import replace as _replace
+            runtime = ResultadoRuntimeAssistente(
+                contexto=runtime.contexto,
+                resultado=_replace(runtime.resultado, mensagem=(
+                    "Não achei um pedido anterior seu aqui nesta loja. "
+                    + runtime.resultado.mensagem)))
         if cliente.cliente_ref is not None:
             return self._tentar_cotacao_do_texto(runtime)
         return runtime

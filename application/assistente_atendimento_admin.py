@@ -16,7 +16,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from application.assistente_handoff_transacoes import HandoffAssistenteTransacionalV1
-from core.assistente_atendimento.atendimento_modelos import EstadoAtendimento
+from core.assistente_atendimento.atendimento_modelos import (
+    EstadoAtendimento,
+    ModalidadePedidoAtendimento,
+)
 from core.assistente_atendimento.modelos import ConfiguracaoIdentidadeAssistente
 from core.assistente_atendimento.servicos import ServicoIdentidadeAssistente
 from core.seguranca.autorizacao import AutorizarAcao
@@ -100,6 +103,49 @@ def _estado_runtime_handoff(
         resultado["auditoria"] = [["handoff", motivo]]
 
     return payload
+
+
+def _estado_runtime_devolvido(state):
+    """Devolver à IA: retoma do carrinho salvo, sem reperguntar."""
+    if state is None:
+        raise RuntimeError("estado_canal_sem_runtime_para_devolucao")
+    payload = deepcopy(state)
+    resultado = payload.get("resultado")
+    if not isinstance(resultado, dict):
+        raise TypeError("estado_canal_sem_resultado_para_devolucao")
+    carrinho = resultado.get("carrinho") or {}
+    if resultado.get("checkout"):
+        estado, mensagem = (EstadoAtendimento.CHECKOUT_REGISTRADO.value,
+            ("Voltei! Seu pedido já está registrado; quer saber o status "
+            "ou fazer um novo pedido?"))
+    elif not carrinho.get("itens"):
+        estado, mensagem = (EstadoAtendimento.AGUARDANDO_ESCLARECIMENTO_PRODUTO.value,
+            ("Voltei! O que você gostaria de pedir?"))
+    elif carrinho.get("modalidade") in (None, ModalidadePedidoAtendimento.INDEFINIDA.value):
+        estado, mensagem = (EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA.value,
+            ("Voltei! Você prefere:\n1. Retirada\n2. Entrega\n"
+            "Responda com o número ou o nome da opção."))
+    elif carrinho.get("modalidade") == ModalidadePedidoAtendimento.ENTREGA.value and not carrinho.get("entrega"):
+        estado, mensagem = (EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA.value,
+            ("Voltei! Para entrega, me passa o endereço completo com CEP "
+            "(rua, número, bairro e CEP) para eu calcular a taxa."))
+    elif not carrinho.get("pagamento"):
+        estado, mensagem = (EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO.value,
+            ("Voltei! Como você prefere pagar?\n1. Pix\n2. cartão de crédito\n"
+            "3. cartão de débito\n4. dinheiro\n5. pagamento na entrega\n"
+            "Responda com o número ou o nome."))
+    else:
+        estado, mensagem = (EstadoAtendimento.AGUARDANDO_CONFIRMACAO_CLIENTE.value,
+            ("Voltei! Posso confirmar o pedido? Responda confirmo."))
+    resultado["estado"] = estado
+    resultado["mensagem"] = mensagem
+    resultado["handoff_motivo"] = None
+    auditoria = resultado.get("auditoria")
+    if isinstance(auditoria, list):
+        auditoria.append(["devolvido_a_ia", "operador"])
+    else:
+        resultado["auditoria"] = [["devolvido_a_ia", "operador"]]
+    return payload, estado
 
 
 class AplicacaoAssistenteAtendimentoAdminV1:
@@ -342,6 +388,35 @@ class AplicacaoAssistenteAtendimentoAdminV1:
         except Exception:
             uow.rollback()
             raise
+        finally:
+            session.close()
+
+    def devolver_a_ia(self, *, contexto, conversa_id):
+        self._autorizar(contexto=contexto,
+            permissao=Permissao.ATENDIMENTO_GERENCIAR,
+            recurso="conversa_atendimento")
+        session = self._session_factory()
+        uow = UnitOfWorkV1.adotar_session(session)
+        try:
+            store = self._store(session)
+            atual = store.obter_por_conversa(contexto=contexto, conversa_id=conversa_id)
+            if atual is None:
+                raise LookupError("conversa_nao_encontrada")
+            if atual.estado != EstadoAtendimento.HANDOFF_HUMANO.value:
+                return atual.estado
+            state, estado = _estado_runtime_devolvido(atual.state)
+            store.salvar(contexto=contexto, canal="whatsapp",
+                recipient=atual.recipient, conversa_id=atual.conversa_id,
+                estado=estado, state=state, pedido_id=atual.pedido_id,
+                pagamento_id=atual.pagamento_id, entrega_id=atual.entrega_id,
+                ultimo_inbound_id=atual.ultimo_inbound_id,
+                ultimo_outbound_id=atual.ultimo_outbound_id,
+                ultimo_status_hash=atual.ultimo_status_hash,
+                versao_esperada=atual.versao)
+            uow.commit()
+            return estado
+        except Exception:
+            uow.rollback(); raise
         finally:
             session.close()
 

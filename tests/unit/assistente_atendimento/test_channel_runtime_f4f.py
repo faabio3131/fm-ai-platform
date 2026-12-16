@@ -654,4 +654,4 @@ def test_notificador_envia_apenas_quando_snapshot_operacional_muda(
         adapter=meta,
     ) == 1
     assert len(meta.envios) == 2
-    assert "Pagamento: pago." in meta.envios[-1]["texto"]
+    assert "Pagamento: pagamento confirmado." in meta.envios[-1]["texto"]
