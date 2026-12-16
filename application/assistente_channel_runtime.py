@@ -667,11 +667,24 @@ def _ja_paguei(texto: str) -> bool:
     )
 
 
+def _ceps_distintos(texto: str) -> tuple[str, ...]:
+    """CEPs válidos distintos na mensagem, na ordem em que aparecem."""
+    vistos: list[str] = []
+    for inicio, fim in re.findall(r"(?<!\d)(\d{5})[-\s]?(\d{3})(?!\d)", texto):
+        cep = f"{inicio}{fim}"
+        if cep not in vistos:
+            vistos.append(cep)
+    return tuple(vistos)
+
+
 def _cep(texto: str) -> str | None:
-    encontrados = re.findall(r"(?<!\d)(\d{5})[-\s]?(\d{3})(?!\d)", texto)
-    if len(encontrados) != 1:
+    # Dois CEPs distintos = ambíguo: nunca escolher o primeiro (P2
+    # Codex na PR #288 — cotava para o lugar errado). O mesmo CEP
+    # repetido não é ambiguidade.
+    distintos = _ceps_distintos(texto)
+    if len(distintos) != 1:
         return None
-    return "".join(encontrados[0])
+    return distintos[0]
 
 
 def _tentativa_cep(texto: str) -> str | None:
@@ -1569,8 +1582,60 @@ class RuntimeCanalWhatsAppV1:
                         resultado=replace(runtime.resultado, mensagem=(
                             "Não achei um endereço salvo válido. Me passa o "
                             "endereço completo com CEP (rua, número, bairro e CEP).")))
+            carrinho_anterior = runtime.resultado.carrinho
+            endereco_anterior = (
+                carrinho_anterior.endereco_solicitado
+                if carrinho_anterior else None
+            )
             runtime, dados = self._aplicar_extraidos(runtime, texto)
             carrinho = runtime.resultado.carrinho
+            ceps_distintos = _ceps_distintos(texto)
+            if len(ceps_distintos) > 1:
+                # Dois CEPs distintos: pedir esclarecimento, nunca
+                # cotar com o primeiro (P2 Codex na PR #288). O
+                # endereço dito junto fica anotado sem os CEPs, para
+                # o CEP esclarecido cotar sem reperguntar a rua.
+                endereco_sem_ceps = None
+                if dados["endereco_texto"]:
+                    limpo = re.sub(
+                        r"(?<!\d)\d{5}[-\s]?\d{3}(?!\d)", " ",
+                        str(dados["endereco_texto"]),
+                    )
+                    limpo = " ".join(limpo.split()).strip(" ,;-")
+                    limpo = re.sub(r"\s+ou$", "", limpo).strip(" ,;-")
+                    if len(re.findall(r"[A-Za-zÀ-ÿ]{2,}", limpo)) >= 2:
+                        endereco_sem_ceps = limpo
+                endereco_anotado = endereco_sem_ceps or endereco_anterior
+                if carrinho is not None:
+                    carrinho = replace(
+                        carrinho, endereco_solicitado=endereco_anotado
+                    )
+                formatados = " e ".join(
+                    f"{cep[:5]}-{cep[5:]}" for cep in ceps_distintos
+                )
+                prefixo = (
+                    f"Anotei o endereço: {endereco_anotado}. "
+                    if endereco_anotado else ""
+                )
+                auditoria = tuple(
+                    (k, v)
+                    for k, v in runtime.resultado.auditoria
+                    if k not in {"cep_anotado", "cep_ambiguo"}
+                ) + (("cep_ambiguo", ",".join(ceps_distintos)),)
+                return ResultadoRuntimeAssistente(
+                    contexto=runtime.contexto,
+                    resultado=replace(
+                        runtime.resultado,
+                        carrinho=carrinho,
+                        mensagem=(
+                            f"{prefixo}Você me passou dois CEPs: "
+                            f"{formatados}. Qual é o CEP certo do "
+                            "endereço de entrega? Me manda só ele que "
+                            "eu calculo a taxa."
+                        ),
+                        auditoria=auditoria,
+                    ),
+                )
             # Endereço dito nesta mensagem é correção e sobrescreve o
             # guardado: aplicar_dados_coletados só preenche vazio, então
             # o endereço que falhou na validação sobrevivia no carrinho
@@ -1670,6 +1735,22 @@ class RuntimeCanalWhatsAppV1:
                         auditoria=auditoria,
                     ),
                 )
+            # Endereço guardado de mensagem anterior pode trazer dois
+            # CEPs: com o CEP já esclarecido nesta mensagem, o outro
+            # sai do texto para a geocodificação não ficar ambígua.
+            for outro in _ceps_distintos(str(endereco_texto)):
+                if outro != cep:
+                    endereco_texto = re.sub(
+                        rf"(?<!\d){outro[:5]}[-\s]?{outro[5:]}(?!\d)",
+                        " ",
+                        str(endereco_texto),
+                    )
+            endereco_texto = " ".join(str(endereco_texto).split()).strip(
+                " ,;-"
+            )
+            endereco_texto = re.sub(
+                r"\s+ou$", "", str(endereco_texto)
+            ).strip(" ,;-")
             if cep not in re.sub(r"\D", "", str(endereco_texto)):
                 endereco_texto = f"{endereco_texto} CEP {cep}"
             # Persistir endereço completo + CEP antes de cotar: se a

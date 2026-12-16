@@ -14,6 +14,10 @@ from core.delivery.modelos import EnderecoDelivery, cep_normalizado
 from core.delivery.servicos import _area_para_cep
 from core.integracoes.google_maps import ErroGoogleMaps
 from core.integracoes.modelos import ErroConfiguracaoServico
+from core.integracoes.platform_scope import (
+    FM_PLATFORM_TENANT_ID,
+    FM_PLATFORM_UNIT_ID,
+)
 from core.seguranca.contexto import ContextoExecucao
 from core.seguranca.segredos import SecretStore
 from infra.delivery.alcance_sqlalchemy import obter_alcance
@@ -29,18 +33,49 @@ def _configuracao_maps_id(
     *,
     contexto: ContextoExecucao,
 ) -> str:
-    configs = RepositorioConfiguracoesExternasSQLAlchemy(session).listar(
-        tenant_id=contexto.tenant_id,
-        unidade_id=contexto.unidade_id,
-    )
-    candidatas = [
-        config
-        for config in configs
-        if config.servico == "mapas"
-        and config.provedor == "google_maps"
-        and config.habilitada
-        and config.homologada
-    ]
+    """Resolve o Google Maps gerenciado pela plataforma (Command/FM).
+
+    A loja não configura nem homologa Maps (``PLATFORM_MANAGED``; a API
+    da loja bloqueia com 403), então procurar só no tenant/unidade da
+    loja travava a cotação mesmo com a plataforma homologada. Regra
+    espelha ``FabricaAdaptersExternos._config_plataforma_ou_legado``:
+    existindo configuração ``mapas/google_maps`` no escopo da
+    plataforma, ela é a única autoridade — desabilitada ou não
+    homologada falha fechado, sem fallback silencioso para a loja.
+    Sem configuração na plataforma, vale a legada da loja durante a
+    migração.
+    """
+    repo = RepositorioConfiguracoesExternasSQLAlchemy(session)
+
+    def _maps(tenant_id: str, unidade_id: str) -> list:
+        return [
+            config
+            for config in repo.listar(
+                tenant_id=tenant_id,
+                unidade_id=unidade_id,
+            )
+            if config.servico == "mapas"
+            and config.provedor == "google_maps"
+        ]
+
+    plataforma = _maps(FM_PLATFORM_TENANT_ID, FM_PLATFORM_UNIT_ID)
+    if plataforma:
+        candidatas = [
+            config
+            for config in plataforma
+            if config.habilitada and config.homologada
+        ]
+    elif (contexto.tenant_id, contexto.unidade_id) == (
+        FM_PLATFORM_TENANT_ID,
+        FM_PLATFORM_UNIT_ID,
+    ):
+        candidatas = []
+    else:
+        candidatas = [
+            config
+            for config in _maps(contexto.tenant_id, contexto.unidade_id)
+            if config.habilitada and config.homologada
+        ]
     if not candidatas:
         raise ErroConfiguracaoServico("google_maps_nao_homologado_no_escopo")
     if len(candidatas) != 1:

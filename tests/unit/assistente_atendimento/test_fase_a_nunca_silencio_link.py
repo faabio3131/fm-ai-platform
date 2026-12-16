@@ -767,3 +767,80 @@ def test_t9_webhook_evolution_loga_traceback(caplog):
     assert response.status_code == 503
     assert "erro ao processar webhook WhatsApp" in caplog.text
     assert "boom-t9" in caplog.text
+
+
+def test_p2i_dois_ceps_distintos_pede_esclarecimento_sem_cotar():
+    """P2 Codex (PR #288): "08055-309 ou 08055-310" aceitava o
+    primeiro CEP e cotava para o lugar errado."""
+    fake = RuntimeFake()
+    canal = _canal(fake)
+    runtime = _runtime(
+        EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+        carrinho=_carrinho(
+            modalidade=ModalidadePedidoAtendimento.ENTREGA,
+            endereco_solicitado="Rua teste 123",
+        ),
+    )
+    atual = canal._avancar(
+        runtime=runtime, texto="08055-309 ou 08055-310",
+        recipient=TELEFONE, mensagem_id="m2",
+    )
+    assert fake.cotacoes == []
+    assert atual.resultado.estado is (
+        EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
+    )
+    assert "dois CEPs" in atual.resultado.mensagem
+    assert "08055-309" in atual.resultado.mensagem
+    assert "08055-310" in atual.resultado.mensagem
+    assert dict(atual.resultado.auditoria)["cep_ambiguo"] == (
+        "08055309,08055310"
+    )
+    # Esclarecido com um CEP só, cota com o endereço guardado.
+    atual = canal._avancar(
+        runtime=atual, texto="08055-310", recipient=TELEFONE,
+        mensagem_id="m3",
+    )
+    assert fake.cotacoes == [("Rua teste 123 CEP 08055310", "08055310")]
+
+
+def test_p2j_endereco_com_dois_ceps_nao_cota_nem_guarda_ambiguo():
+    fake = RuntimeFake()
+    runtime = _runtime(
+        EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+        carrinho=_carrinho(modalidade=ModalidadePedidoAtendimento.ENTREGA),
+    )
+    atual = _canal(fake)._avancar(
+        runtime=runtime,
+        texto="Rua Real, 100, Centro, 07794-080 ou 07794-081",
+        recipient=TELEFONE, mensagem_id="m2",
+    )
+    assert fake.cotacoes == []
+    assert "dois CEPs" in atual.resultado.mensagem
+    # Endereço fica anotado sem os CEPs ambíguos; esclarecido o CEP,
+    # cota sem reperguntar a rua.
+    assert atual.resultado.carrinho.endereco_solicitado == (
+        "Rua Real, 100, Centro"
+    )
+    atual = _canal(fake)._avancar(
+        runtime=atual, texto="07794-081", recipient=TELEFONE,
+        mensagem_id="m3",
+    )
+    assert fake.cotacoes == [
+        ("Rua Real, 100, Centro CEP 07794081", "07794081")
+    ]
+
+
+def test_p2k_mesmo_cep_repetido_nao_e_ambiguo():
+    fake = RuntimeFake()
+    runtime = _runtime(
+        EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+        carrinho=_carrinho(
+            modalidade=ModalidadePedidoAtendimento.ENTREGA,
+            endereco_solicitado="Rua teste 123",
+        ),
+    )
+    _canal(fake)._avancar(
+        runtime=runtime, texto="08055-309, isso, 08055309",
+        recipient=TELEFONE, mensagem_id="m2",
+    )
+    assert fake.cotacoes == [("Rua teste 123 CEP 08055309", "08055309")]
