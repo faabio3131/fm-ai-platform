@@ -16,8 +16,10 @@ from application.finalizacao_pagamento import finalizar_pagamento_liquidado_em_t
 from application.pagamento_divergencia import (
     eh_divergencia_valor,
     registrar_divergencia_em_transacao,
+    registrar_liquidacao_tardia_em_transacao,
 )
 from core.dominio.dinheiro import Dinheiro
+from core.pagamentos.erros import LiquidacaoTardiaPagamento
 from core.pagamentos.modelos import (
     MetodoPagamento,
     StatusTransacao,
@@ -176,7 +178,12 @@ def verificar_checkout_pagarme_pdv(
     *, contexto: ContextoExecucao, pagamento_id: str,
     session_factory: Callable[[], Session], adapter_factory: Any | None = None,
     permissoes_exigidas: frozenset[Permissao] | None = None,
+    retornar_divergencia: bool = False,
 ) -> ResultadoCheckoutPagarMe:
+    # Fail-closed por padrão (contrato PDV): valor divergente registra o
+    # alerta na Central e propaga o erro (503), nunca quita nem responde
+    # sucesso. Só a atendente/cardápio pede retornar_divergencia=True
+    # para tratar o status "divergente" sem confirmar o pedido.
     _permissoes(contexto, confirmar=True, permissoes_exigidas=permissoes_exigidas)
     factory = adapter_factory or PagarMeAdapterFactory()
     with UnitOfWorkV1(session_factory) as uow:
@@ -211,6 +218,8 @@ def verificar_checkout_pagarme_pdv(
                 referencia_externa=link_ref,
                 correlation_id=binding.correlation_id,
             )
+            if not retornar_divergencia:
+                raise
             payment = _pagamento(uow, contexto, pagamento_id)
             return ResultadoCheckoutPagarMe(
                 payment.id, "", "", "divergente",
@@ -224,14 +233,30 @@ def verificar_checkout_pagarme_pdv(
                 tenant_id=payment.tenant_id, unidade_id=payment.unidade_id,
                 correlation_id=binding.correlation_id, solicitado_em=now,
             )
-            confirmed = _confirmar_pagamento_validado(
-                contexto=trusted, repositorio=uow.pagamentos,
-                pagamento_id=payment.id, valor=financial.valor,
-                metodo=payment.metodo, expected_version=payment.versao,
-                idempotency_key=f"pagarme:get:{link_ref}:paid",
-                timestamp=now, referencia_externa=financial.charge_id or link_ref,
-                fonte_financeira_validada=True,
-            )
+            try:
+                confirmed = _confirmar_pagamento_validado(
+                    contexto=trusted, repositorio=uow.pagamentos,
+                    pagamento_id=payment.id, valor=financial.valor,
+                    metodo=payment.metodo, expected_version=payment.versao,
+                    idempotency_key=f"pagarme:get:{link_ref}:paid",
+                    timestamp=now,
+                    referencia_externa=financial.charge_id or link_ref,
+                    fonte_financeira_validada=True,
+                )
+            except LiquidacaoTardiaPagamento:
+                uow.rollback()
+                registrar_liquidacao_tardia_em_transacao(
+                    uow=uow, tenant_id=payment.tenant_id,
+                    unidade_id=payment.unidade_id, pagamento_id=payment.id,
+                    provedor="pagarme", valor_informado=financial.valor,
+                    referencia_externa=financial.charge_id or link_ref,
+                    correlation_id=binding.correlation_id,
+                )
+                payment = _pagamento(uow, contexto, pagamento_id)
+                return ResultadoCheckoutPagarMe(
+                    payment.id, link.checkout_id, "",
+                    "liquidacao_tardia", payment.status.value, True,
+                )
             if not confirmed.idempotente:
                 uow.registrar_efeitos(
                     eventos=confirmed.eventos, auditorias=confirmed.auditorias,
@@ -241,9 +266,14 @@ def verificar_checkout_pagarme_pdv(
             )
             uow.commit()
             payment = confirmed.pagamento
+        # Link expirado/cancelado sem liquidação: status verdadeiro,
+        # para gerar cobrança nova em vez de reapresentar a morta.
+        status = financial.status
+        if status == "pendente" and link.status in {"expirado", "cancelado"}:
+            status = link.status
         return ResultadoCheckoutPagarMe(
             payment.id, link.checkout_id, link.pagamento_url,
-            financial.status, payment.status.value, True,
+            status, payment.status.value, True,
         )
 
 
@@ -427,14 +457,25 @@ def receber_webhook_pagarme(
             if financial.status != "pago" or not financial.charge_id:
                 return False
             now = datetime.now(timezone.utc)
-            confirmed = _confirmar_pagamento_validado(
-                contexto=trusted, repositorio=uow.pagamentos,
-                pagamento_id=payment.id, valor=financial.valor,
-                metodo=payment.metodo, expected_version=payment.versao,
-                idempotency_key=f"pagarme:get:{reference}:paid",
-                timestamp=now, referencia_externa=financial.charge_id,
-                fonte_financeira_validada=True,
-            )
+            try:
+                confirmed = _confirmar_pagamento_validado(
+                    contexto=trusted, repositorio=uow.pagamentos,
+                    pagamento_id=payment.id, valor=financial.valor,
+                    metodo=payment.metodo, expected_version=payment.versao,
+                    idempotency_key=f"pagarme:get:{reference}:paid",
+                    timestamp=now, referencia_externa=financial.charge_id,
+                    fonte_financeira_validada=True,
+                )
+            except LiquidacaoTardiaPagamento:
+                uow.rollback()
+                registrar_liquidacao_tardia_em_transacao(
+                    uow=uow, tenant_id=tenant_id,
+                    unidade_id=unidade_id, pagamento_id=binding.pagamento_id,
+                    provedor="pagarme", valor_informado=financial.valor,
+                    referencia_externa=financial.charge_id,
+                    correlation_id=binding.correlation_id,
+                )
+                return True
             if not confirmed.idempotente:
                 uow.registrar_efeitos(
                     eventos=confirmed.eventos, auditorias=confirmed.auditorias,

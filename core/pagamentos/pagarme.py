@@ -164,10 +164,17 @@ class AdapterPagarMe:
             raise ErroPagarMe("pagarme_link_id_invalido")
         if raw.get("status") not in {"active", "expired", "cancelled", "building"}:
             raise ErroPagarMe("pagarme_link_status_invalido")
+        # Link expirado/cancelado nunca volta como "pendente": quem
+        # chama precisa gerar cobrança nova, não reapresentar esta
+        # com validade inventada.
+        status = {
+            "expired": "expirado",
+            "cancelled": "cancelado",
+        }.get(str(raw.get("status")), "pendente")
         return CheckoutPagarMe(
             id_externo=reference, checkout_id=link_id,
             pagamento_url=self._validate_url(raw.get("url")),
-            status="pendente", metodo=method, valor=amount,
+            status=status, metodo=method, valor=amount,
         )
 
     def buscar_link(self, *, reference: str, method: str,

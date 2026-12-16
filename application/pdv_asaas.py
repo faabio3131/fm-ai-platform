@@ -16,9 +16,11 @@ from application.pagamento_divergencia import (
     eh_divergencia_valor,
     registrar_divergencia_em_transacao,
     registrar_divergencia_valor,
+    registrar_liquidacao_tardia_em_transacao,
 )
 from core.dominio.dinheiro import Dinheiro
 from core.pagamentos.asaas import AdapterAsaas, ErroAsaas, PagadorAsaas
+from core.pagamentos.erros import LiquidacaoTardiaPagamento
 from core.pagamentos.modelos import (
     MetodoPagamento,
     StatusTransacao,
@@ -238,7 +240,11 @@ def verificar_cobranca_asaas_pdv(
     session_factory: Callable[[], Session],
     adapter_factory: Any | None = None,
     permissoes_exigidas: frozenset[Permissao] | None = None,
+    retornar_divergencia: bool = False,
 ) -> ResultadoPagamentoAsaas:
+    # Fail-closed por padrão (contrato PDV), igual Pagar.me/PicPay:
+    # valor divergente alerta a Central e propaga o erro (503). Só a
+    # atendente/cardápio pede retornar_divergencia=True.
     _exigir(contexto, confirmar=True, permissoes_exigidas=permissoes_exigidas)
     try:
         with UnitOfWorkV1(session_factory) as uow:
@@ -253,6 +259,32 @@ def verificar_cobranca_asaas_pdv(
             return _verificar_em_transacao(
                 uow=uow, contexto=contexto, pagamento_id=pagamento_id, adapter=adapter,
             )
+    except LiquidacaoTardiaPagamento:
+        # Cobrança substituída liquidou tarde: alerta auditável para
+        # conferir/estornar; o pedido NÃO é confirmado por este valor.
+        with UnitOfWorkV1(session_factory) as uow:
+            pagamento = _pagamento(uow, contexto, pagamento_id)
+            vinculo = _vinculo(uow, contexto, pagamento_id)
+            registrar_liquidacao_tardia_em_transacao(
+                uow=uow,
+                tenant_id=contexto.tenant_id,
+                unidade_id=contexto.unidade_id,
+                pagamento_id=pagamento_id,
+                provedor="asaas",
+                valor_informado=pagamento.valor_previsto,
+                referencia_externa=vinculo.id_externo if vinculo else None,
+                correlation_id=contexto.correlation_id,
+            )
+            return ResultadoPagamentoAsaas(
+                pagamento_id=pagamento.id,
+                order_id=vinculo.id_externo if vinculo else "",
+                status_provedor="liquidacao_tardia",
+                status_pagamento=pagamento.status.value,
+                pix_copia_cola=None,
+                qr_code_base64=None,
+                pagamento_url=None,
+                idempotente=True,
+            )
     except ErroAsaas as exc:
         if not eh_divergencia_valor(exc):
             raise
@@ -266,6 +298,8 @@ def verificar_cobranca_asaas_pdv(
             motivo=str(exc),
             correlation_id=contexto.correlation_id,
         )
+        if not retornar_divergencia:
+            raise
         with UnitOfWorkV1(session_factory) as uow:
             pagamento = _pagamento(uow, contexto, pagamento_id)
             vinculo = _vinculo(uow, contexto, pagamento_id)
@@ -335,6 +369,20 @@ def receber_webhook_asaas(
                 uow=uow, contexto=context, pagamento_id=binding.pagamento_id,
                 adapter=adapter,
             )
+        except LiquidacaoTardiaPagamento:
+            # Ack para o provedor não repetir: alerta gravado, pedido
+            # não confirmado pela cobrança substituída.
+            uow.rollback()
+            registrar_liquidacao_tardia_em_transacao(
+                uow=uow,
+                tenant_id=binding.tenant_id,
+                unidade_id=binding.unidade_id,
+                pagamento_id=binding.pagamento_id,
+                provedor="asaas",
+                referencia_externa=binding.id_externo,
+                correlation_id=binding.correlation_id,
+            )
+            return True
         except ErroAsaas as exc:
             if not eh_divergencia_valor(exc):
                 raise

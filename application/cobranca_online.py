@@ -66,6 +66,7 @@ from core.seguranca.segredos import SecretStore
 from infra.integracoes.repositorio_sqlalchemy import (
     RepositorioConfiguracoesExternasSQLAlchemy,
 )
+from infra.pagamentos.asaas_runtime import AsaasAdapterFactory
 from infra.seguranca.modelos_orm import CredencialReferenciaORM
 from infra.transacoes.uow import UnitOfWorkV1
 
@@ -272,6 +273,13 @@ def iniciar_cobranca_online(
         raise ErroCobrancaOnline("gateway_nao_configurado")
     if pagamento.status is PagamentoStatus.PAGO:
         raise ErroCobrancaOnline("pagamento_ja_confirmado")
+    if pagamento.status in {
+        PagamentoStatus.CANCELADO,
+        PagamentoStatus.ESTORNADO,
+    }:
+        # Obrigação substituída/encerrada não ganha cobrança nova:
+        # gerar outra é troca de forma (nova obrigação/referência).
+        raise ErroCobrancaOnline("pagamento_cancelado_gerar_nova_obrigacao")
     if _pagador_exigido(provedor, pagamento.metodo) and pagador is None:
         raise ErroCobrancaOnline("dados_pagador_obrigatorios")
 
@@ -302,7 +310,11 @@ def iniciar_cobranca_online(
                 status_provedor=resultado.status_provedor,
                 pix_copia_cola=resultado.pix_copia_cola,
                 qr_code_url=resultado.qr_code_url,
-                expira_em=_expira_em(provedor, pagamento.metodo),
+                expira_em=(
+                    None
+                    if resultado.idempotente
+                    else _expira_em(provedor, pagamento.metodo)
+                ),
                 idempotente=resultado.idempotente,
             )
         elif provedor == "asaas":
@@ -325,7 +337,11 @@ def iniciar_cobranca_online(
                 pix_copia_cola=resultado.pix_copia_cola,
                 qr_code_base64=resultado.qr_code_base64,
                 pagamento_url=resultado.pagamento_url,
-                expira_em=_expira_em(provedor, pagamento.metodo),
+                expira_em=(
+                    None
+                    if resultado.idempotente
+                    else _expira_em(provedor, pagamento.metodo)
+                ),
                 idempotente=resultado.idempotente,
             )
         elif provedor == "picpay":
@@ -348,7 +364,11 @@ def iniciar_cobranca_online(
                 pix_copia_cola=resultado.pix_copia_cola,
                 qr_code_base64=resultado.qr_code_base64,
                 qr_code_url=resultado.qr_code_url,
-                expira_em=_expira_em(provedor, pagamento.metodo),
+                expira_em=(
+                    None
+                    if resultado.idempotente
+                    else _expira_em(provedor, pagamento.metodo)
+                ),
                 idempotente=resultado.idempotente,
             )
         elif provedor == "pagarme":
@@ -363,7 +383,11 @@ def iniciar_cobranca_online(
                 provedor=provedor,
                 status_provedor=resultado.status_provedor,
                 pagamento_url=resultado.pagamento_url,
-                expira_em=_expira_em(provedor, pagamento.metodo),
+                expira_em=(
+                    None
+                    if resultado.idempotente
+                    else _expira_em(provedor, pagamento.metodo)
+                ),
                 idempotente=resultado.idempotente,
             )
         else:
@@ -375,6 +399,17 @@ def iniciar_cobranca_online(
         raise ErroCobrancaOnline(
             codigo if codigo and len(codigo) <= 80 else "cobranca_online_falhou"
         ) from exc
+    # Cobrança reaproveitada já expirada/cancelada/recusada no gateway
+    # nunca é reapresentada como nova: erro honesto para gerar outra
+    # obrigação (nova referência) via troca/regeração.
+    if _status_cobranca_normalizado(cobranca.status_provedor) in {
+        "cancelado",
+        "recusado",
+    } or cobranca.status_provedor.strip().casefold() in {
+        "expirado",
+        "expired",
+    }:
+        raise ErroCobrancaOnline("cobranca_encerrada_gerar_nova")
     if (
         pagamento.metodo is MetodoPagamento.PIX
         and not cobranca.pix_copia_cola
@@ -467,11 +502,14 @@ def verificar_cobranca_online(
                 adapter_factory=factories.get("pagbank"),
                 permissoes_exigidas=_PERMISSOES_VERIFICACAO,
             )
-            status_provedor = (
-                "pago"
-                if resultado.get("status_pagamento") == "pago"
-                else "pendente"
-            )
+            if resultado.get("status_provedor") == "liquidacao_tardia":
+                status_provedor = "liquidacao_tardia"
+            else:
+                status_provedor = (
+                    "pago"
+                    if resultado.get("status_pagamento") == "pago"
+                    else "pendente"
+                )
         elif provedor == "asaas":
             resultado = verificar_cobranca_asaas_pdv(
                 contexto=ctx,
@@ -479,6 +517,7 @@ def verificar_cobranca_online(
                 session_factory=session_factory,
                 adapter_factory=factories.get("asaas"),
                 permissoes_exigidas=_PERMISSOES_VERIFICACAO,
+                retornar_divergencia=True,
             )
             status_provedor = resultado.status_provedor
         elif provedor == "picpay":
@@ -488,6 +527,7 @@ def verificar_cobranca_online(
                 session_factory=session_factory,
                 adapter_factory=factories.get("picpay"),
                 permissoes_exigidas=_PERMISSOES_VERIFICACAO,
+                retornar_divergencia=True,
             )
             status_provedor = resultado.status_provedor
         elif provedor == "pagarme":
@@ -497,6 +537,7 @@ def verificar_cobranca_online(
                 session_factory=session_factory,
                 adapter_factory=factories.get("pagarme"),
                 permissoes_exigidas=_PERMISSOES_VERIFICACAO,
+                retornar_divergencia=True,
             )
             status_provedor = resultado.status_provedor
         else:
@@ -509,7 +550,10 @@ def verificar_cobranca_online(
             codigo if codigo and len(codigo) <= 80 else "verificacao_falhou"
         ) from exc
 
-    status_cobranca = _status_cobranca_normalizado(status_provedor)
+    if status_provedor.strip().casefold() == "liquidacao_tardia":
+        status_cobranca = "liquidacao_tardia"
+    else:
+        status_cobranca = _status_cobranca_normalizado(status_provedor)
     if status_cobranca == "pendente" and expira_em:
         try:
             expira = datetime.fromisoformat(expira_em.replace("Z", "+00:00"))
@@ -532,6 +576,11 @@ def verificar_cobranca_online(
         )
         if pagamento.status is PagamentoStatus.PAGO:
             status_cobranca = "pago"
+        elif (
+            pagamento.status is PagamentoStatus.CANCELADO
+            and status_cobranca == "pago"
+        ):
+            status_cobranca = "liquidacao_tardia"
         return ResultadoVerificacaoCobranca(
             pagamento_id=pagamento.id,
             pedido_id=pedido_id,
@@ -548,6 +597,7 @@ def _detalhes_obrigacao(
     momento: MomentoPagamentoAtendimento,
     troco_para: Decimal | None,
     origem: str,
+    extras: tuple[tuple[str, str], ...] = (),
 ) -> tuple[tuple[str, str], ...]:
     rotulos = {
         (MetodoPagamento.PIX, MomentoPagamentoAtendimento.AGORA): "Pix agora",
@@ -575,7 +625,121 @@ def _detalhes_obrigacao(
     ]
     if troco_para is not None:
         detalhes.append(("troco_para", str(troco_para)))
+    detalhes.extend(extras)
     return tuple(detalhes)
+
+
+def _troca_ja_aplicada(
+    *,
+    session: Session,
+    tenant_id: str,
+    unidade_id: str,
+    idempotency_key: str,
+) -> str | None:
+    """Pagamento criado por uma troca anterior com esta chave.
+
+    O retry do cardápio resolve o pagamento vigente (já o novo) e
+    chamaria a troca de novo sobre ele; sem esta busca, a mesma chave
+    geraria conflito em vez de devolver o sucesso original.
+    """
+    from core.pagamentos.modelos_orm import TransacaoPagamentoORM
+
+    return session.scalar(
+        select(TransacaoPagamentoORM.pagamento_id).where(
+            TransacaoPagamentoORM.tenant_id == tenant_id,
+            TransacaoPagamentoORM.unidade_id == unidade_id,
+            TransacaoPagamentoORM.idempotency_key
+            == f"troca:{idempotency_key}:obrigacao",
+        ).limit(1)
+    )
+
+
+def _encerrar_cobranca_anterior_no_gateway(
+    *,
+    session_factory: SessionFactory,
+    contexto: ContextoExecucao,
+    pagamento_id_atual: str,
+    secret_store: SecretStore | None = None,
+    adapter_factories: dict[str, Any] | None = None,
+) -> str:
+    """Não deixar a cobrança antiga pagável sem tratamento (P1).
+
+    1. Consulta autoritativa: se já liquidou, a troca é bloqueada
+       (nada de segunda obrigação cobrável).
+    2. Asaas tem DELETE de cobrança não paga: cancela no gateway.
+    3. PicPay/Pagar.me/PagBank não têm cancelamento no adapter: a
+       obrigação local é substituída e uma liquidação tardia é
+       bloqueada no núcleo e alertada para estorno orientado —
+       nunca confirma o pedido de novo.
+    Falha de consulta/cancelamento não trava o cliente: o desfecho
+    fica registrado nos detalhes da nova obrigação (auditável).
+    """
+    factories = adapter_factories or {}
+    with UnitOfWorkV1(session_factory) as uow:
+        atual = uow.pagamentos.buscar_pagamento(
+            contexto.tenant_id, contexto.unidade_id, pagamento_id_atual
+        )
+        if atual is None:
+            return "sem_cobranca_gateway"
+        provedor = (atual.provedor or "").strip().casefold()
+        metodo = atual.metodo
+        if not provedor or metodo not in {
+            MetodoPagamento.PIX,
+            MetodoPagamento.CARTAO_CREDITO,
+        }:
+            return "sem_cobranca_gateway"
+        vinculo = next(
+            (
+                t
+                for t in uow.pagamentos.listar_transacoes(
+                    contexto.tenant_id,
+                    contexto.unidade_id,
+                    pagamento_id_atual,
+                )
+                if t.tipo is TipoTransacao.INICIACAO
+                and t.provedor == provedor
+                and t.id_externo
+            ),
+            None,
+        )
+        if vinculo is None:
+            return "sem_cobranca_gateway"
+        id_externo = vinculo.id_externo
+    status: str | None = None
+    try:
+        verificacao = verificar_cobranca_online(
+            session_factory=session_factory,
+            contexto=contexto,
+            pagamento_id=pagamento_id_atual,
+            secret_store=secret_store,
+            adapter_factories=adapter_factories,
+        )
+        status = verificacao.status_cobranca
+    except ErroCobrancaOnline:
+        status = None
+    if status in {"pago", "liquidacao_tardia"}:
+        raise ErroCobrancaOnline("pagamento_ja_liquidado")
+    if status in {"expirado", "cancelado", "recusado"}:
+        return "ja_encerrada_no_gateway"
+    if provedor == "asaas" and id_externo:
+        try:
+            factory = factories.get("asaas") or AsaasAdapterFactory()
+            with session_factory() as session:
+                adapter = factory.construir(
+                    session=session,
+                    tenant_id=contexto.tenant_id,
+                    unidade_id=contexto.unidade_id,
+                    servico=(
+                        "pagamentos.pix"
+                        if metodo is MetodoPagamento.PIX
+                        else "pagamentos.cartao"
+                    ),
+                )
+            adapter.cancelar_cobranca(id_externo=id_externo)
+            return "cancelada_no_gateway"
+        except Exception:  # noqa: BLE001 - desfecho auditado, troca segue
+            return "cancelamento_gateway_falhou"
+    return "sem_cancelamento_gateway"
 
 
 def trocar_forma_pagamento(
@@ -625,6 +789,87 @@ def trocar_forma_pagamento(
     )
     provedor: str | None = None
     idempotente = False
+    # Retry (ex.: resposta do cardápio perdida após o commit): a mesma
+    # chave já criou a nova obrigação — devolve o sucesso original,
+    # mesmo que o chamador agora aponte para o pagamento novo.
+    with session_factory() as session:
+        ja_aplicada = _troca_ja_aplicada(
+            session=session,
+            tenant_id=contexto.tenant_id,
+            unidade_id=contexto.unidade_id,
+            idempotency_key=idempotency_key,
+        )
+    if ja_aplicada is not None:
+        novo_pagamento_id = ja_aplicada
+    desfecho_gateway = "sem_cobranca_gateway"
+    # Só mexe no gateway se a troca é viável: divergência, valor pago
+    # ou pedido em preparo bloqueiam antes de cancelar qualquer coisa.
+    viavel = False
+    if ja_aplicada is None:
+        with UnitOfWorkV1(session_factory) as uow:
+            atual_pre = uow.pagamentos.buscar_pagamento(
+                contexto.tenant_id, contexto.unidade_id, pagamento_id_atual
+            )
+            if (
+                atual_pre is not None
+                and atual_pre.pedido_id == pedido_id
+                and atual_pre.valor_pago.valor == 0
+                and atual_pre.status
+                not in {
+                    PagamentoStatus.PAGO,
+                    PagamentoStatus.PARCIALMENTE_PAGO,
+                }
+            ):
+                pedido_pre = uow.pedidos.buscar(
+                    atual_pre.tenant_id,  # type: ignore[arg-type]
+                    atual_pre.unidade_id,  # type: ignore[arg-type]
+                    atual_pre.pedido_id,  # type: ignore[arg-type]
+                )
+                divergente_pre = any(
+                    dict(t.payload_resumo).get("divergencia_valor") == "1"
+                    for t in uow.pagamentos.listar_transacoes(
+                        contexto.tenant_id,
+                        contexto.unidade_id,
+                        pagamento_id_atual,
+                    )
+                )
+                # A substituta precisa ser viável ANTES de encerrar a
+                # cobrança anterior no gateway (cancelamento Asaas é
+                # irreversível): sem gateway homologado ou sem pagador
+                # exigido, a troca será recusada adiante e a cobrança
+                # antiga tem de continuar viva e pagável.
+                substituta_viavel = True
+                if momento is MomentoPagamentoAtendimento.AGORA:
+                    assert uow.session is not None
+                    opcoes_pre = resolver_opcoes_cobranca(
+                        session=uow.session,
+                        tenant_id=contexto.tenant_id,
+                        unidade_id=contexto.unidade_id,
+                    )
+                    provedor_pre = (
+                        opcoes_pre.pix_provedor
+                        if metodo is MetodoPagamento.PIX
+                        else opcoes_pre.cartao_provedor
+                    )
+                    substituta_viavel = provedor_pre is not None and not (
+                        _pagador_exigido(provedor_pre, metodo)
+                        and pagador is None
+                    )
+                viavel = (
+                    pedido_pre is not None
+                    and pedido_pre.status
+                    is PedidoStatus.AGUARDANDO_CONFIRMACAO
+                    and not divergente_pre
+                    and substituta_viavel
+                )
+    if ja_aplicada is None and viavel:
+        desfecho_gateway = _encerrar_cobranca_anterior_no_gateway(
+            session_factory=session_factory,
+            contexto=contexto,
+            pagamento_id_atual=pagamento_id_atual,
+            secret_store=secret_store,
+            adapter_factories=adapter_factories,
+        )
     with UnitOfWorkV1(session_factory) as uow:
         assert uow.session is not None
         existente = uow.pagamentos.buscar_pagamento(
@@ -632,6 +877,26 @@ def trocar_forma_pagamento(
         )
         if existente is not None:
             if existente.pedido_id != pedido_id or existente.metodo is not metodo:
+                raise ErroCobrancaOnline("troca_idempotencia_divergente")
+            detalhes_existentes = next(
+                (
+                    dict(t.payload_resumo)
+                    for t in uow.pagamentos.listar_transacoes(
+                        contexto.tenant_id,
+                        contexto.unidade_id,
+                        existente.id,
+                    )
+                    if t.idempotency_key
+                    == f"troca:{idempotency_key}:obrigacao"
+                ),
+                {},
+            )
+            if detalhes_existentes.get("momento_pagamento") not in (
+                None,
+                momento.value,
+            ) or detalhes_existentes.get("troco_para") != (
+                str(troco_para) if troco_para is not None else None
+            ):
                 raise ErroCobrancaOnline("troca_idempotencia_divergente")
             idempotente = True
             pagamento_novo = existente
@@ -720,6 +985,10 @@ def trocar_forma_pagamento(
                     momento=momento,
                     troco_para=troco_para,
                     origem=origem,
+                    extras=(
+                        ("substitui_pagamento_id", atual.id),
+                        ("cobranca_anterior_gateway", desfecho_gateway),
+                    ),
                 ),
             )
             if not criado.idempotente:
@@ -753,6 +1022,123 @@ def trocar_forma_pagamento(
         cobranca=cobranca,
         cobranca_erro=cobranca_erro,
         idempotente=idempotente,
+    )
+
+
+@dataclass(frozen=True)
+class ResultadoRegeracaoCobranca:
+    pedido_id: str
+    pedido_status: str
+    pagamento_id: str
+    pagamento_status: str
+    cobranca: CobrancaOnlineAtendimento
+    nova_obrigacao: bool = False
+    idempotente: bool = False
+
+
+def regerar_cobranca_online(
+    *,
+    session_factory: SessionFactory,
+    contexto: ContextoExecucao,
+    pedido_id: str,
+    pagamento_id: str,
+    metodo: MetodoPagamento,
+    pagador: PagadorAtendimento | None = None,
+    expira_em: str | None = None,
+    origem: str = "atendente",
+    secret_store: SecretStore | None = None,
+    adapter_factories: dict[str, Any] | None = None,
+) -> ResultadoRegeracaoCobranca:
+    """Gerar de novo sem reapresentar cobrança morta (P2 expiração).
+
+    Pendente: devolve a mesma cobrança (validade não é reinventada).
+    Expirada/cancelada/recusada: nova obrigação via troca para a
+    mesma forma — nova referência no gateway (PicPay/Pagar.me/Asaas
+    reusariam a referência determinística da obrigação antiga e a
+    cobrança nasceria expirada com validade exibida nova).
+    """
+    status: str | None = None
+    try:
+        verificacao = verificar_cobranca_online(
+            session_factory=session_factory,
+            contexto=contexto,
+            pagamento_id=pagamento_id,
+            expira_em=expira_em,
+            secret_store=secret_store,
+            adapter_factories=adapter_factories,
+        )
+        status = verificacao.status_cobranca
+        if status == "pago":
+            raise ErroCobrancaOnline("pagamento_ja_confirmado")
+        if status == "liquidacao_tardia":
+            raise ErroCobrancaOnline("liquidacao_tardia_conferencia_humana")
+    except ErroCobrancaOnline as exc:
+        if str(exc) in {
+            "pagamento_ja_confirmado",
+            "liquidacao_tardia_conferencia_humana",
+        }:
+            raise
+        status = None
+    if status in {"expirado", "cancelado", "recusado"}:
+        troca = trocar_forma_pagamento(
+            session_factory=session_factory,
+            contexto=contexto,
+            pedido_id=pedido_id,
+            pagamento_id_atual=pagamento_id,
+            metodo=metodo,
+            momento=MomentoPagamentoAtendimento.AGORA,
+            # Determinística por obrigação morta: retry devolve a
+            # mesma nova cobrança, sem criar outra.
+            idempotency_key=f"regerar:{pagamento_id}",
+            pagador=pagador,
+            origem=origem,
+            secret_store=secret_store,
+            adapter_factories=adapter_factories,
+        )
+        if troca.cobranca is None:
+            raise ErroCobrancaOnline(
+                troca.cobranca_erro or "cobranca_online_falhou"
+            )
+        return ResultadoRegeracaoCobranca(
+            pedido_id=troca.pedido_id,
+            pedido_status=troca.pedido_status,
+            pagamento_id=troca.pagamento_id,
+            pagamento_status=troca.pagamento_status,
+            cobranca=troca.cobranca,
+            nova_obrigacao=True,
+            idempotente=troca.idempotente,
+        )
+    cobranca = iniciar_cobranca_online(
+        session_factory=session_factory,
+        contexto=contexto,
+        pagamento_id=pagamento_id,
+        pagador=pagador,
+        secret_store=secret_store,
+        adapter_factories=adapter_factories,
+    )
+    with UnitOfWorkV1(session_factory) as uow:
+        pagamento = uow.pagamentos.buscar_pagamento(
+            contexto.tenant_id, contexto.unidade_id, pagamento_id
+        )
+        pedido = (
+            uow.pedidos.buscar(
+                pagamento.tenant_id,  # type: ignore[arg-type]
+                pagamento.unidade_id,  # type: ignore[arg-type]
+                pagamento.pedido_id,  # type: ignore[arg-type]
+            )
+            if pagamento is not None
+            else None
+        )
+    return ResultadoRegeracaoCobranca(
+        pedido_id=pedido_id,
+        pedido_status=pedido.status.value if pedido else "desconhecido",
+        pagamento_id=pagamento_id,
+        pagamento_status=(
+            pagamento.status.value if pagamento else "desconhecido"
+        ),
+        cobranca=cobranca,
+        nova_obrigacao=False,
+        idempotente=cobranca.idempotente,
     )
 
 
@@ -796,29 +1182,25 @@ def detalhes_pagamento_pedido(
         .limit(1)
     )
     payload = dict(iniciacao.payload_resumo or {}) if iniciacao else {}
-    divergente = session.scalar(
-        select(TransacaoPagamentoORM.transacao_id)
-        .where(
+    # Divergência/liquidação tardia pode estar numa obrigação
+    # substituída (cancelada): a Central precisa ver o alerta no
+    # pedido, não só no pagamento vigente.
+    tem_divergencia = False
+    tem_liquidacao_tardia = False
+    for transacao in session.scalars(
+        select(TransacaoPagamentoORM).where(
             TransacaoPagamentoORM.tenant_id == tenant_id,
             TransacaoPagamentoORM.unidade_id == unidade_id,
-            TransacaoPagamentoORM.pagamento_id == vigente.id,
+            TransacaoPagamentoORM.pagamento_id.in_(
+                [pagamento.id for pagamento in pagamentos]
+            ),
         )
-        .limit(50)
-    )
-    tem_divergencia = False
-    if divergente is not None:
-        for transacao in session.scalars(
-            select(TransacaoPagamentoORM).where(
-                TransacaoPagamentoORM.tenant_id == tenant_id,
-                TransacaoPagamentoORM.unidade_id == unidade_id,
-                TransacaoPagamentoORM.pagamento_id == vigente.id,
-            )
-        ):
-            if dict(transacao.payload_resumo or {}).get(
-                "divergencia_valor"
-            ) == "1":
-                tem_divergencia = True
-                break
+    ):
+        resumo = dict(transacao.payload_resumo or {})
+        if resumo.get("divergencia_valor") == "1":
+            tem_divergencia = True
+        if resumo.get("liquidacao_tardia") == "1":
+            tem_liquidacao_tardia = True
     return {
         "pagamento_id": vigente.id,
         "status": vigente.status,
@@ -831,6 +1213,7 @@ def detalhes_pagamento_pedido(
         "valor_previsto": str(Decimal(str(vigente.valor_previsto))),
         "valor_pago": str(Decimal(str(vigente.valor_pago))),
         "divergencia_valor": tem_divergencia,
+        "liquidacao_tardia": tem_liquidacao_tardia,
     }
 
 

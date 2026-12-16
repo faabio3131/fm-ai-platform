@@ -164,8 +164,9 @@ def test_consulta_pagbank_paga_confirma_pix_sem_webhook() -> None:
             order_id=ORDER,
             timestamp=AGORA,
         )
-        assert resultado is not None
-        assert resultado.pagamento.status is PagamentoStatus.PAGO
+        assert resultado.resultado is not None
+        assert resultado.resultado.pagamento.status is PagamentoStatus.PAGO
+        assert resultado.liquidacao_tardia is False
         uow.commit()
 
     assert adapter.consultas == [ORDER]
@@ -178,15 +179,14 @@ def test_consulta_pagbank_pendente_nao_promove_pagamento() -> None:
     adapter = PagBankConsultaFake("pendente")
 
     with UnitOfWorkV1(factory) as uow:
-        assert (
-            reconciliar_order_pagbank_em_transacao(
-                recursos=uow.recursos,
-                adapter=adapter,  # type: ignore[arg-type]
-                order_id=ORDER,
-                timestamp=AGORA,
-            )
-            is None
+        pendente = reconciliar_order_pagbank_em_transacao(
+            recursos=uow.recursos,
+            adapter=adapter,  # type: ignore[arg-type]
+            order_id=ORDER,
+            timestamp=AGORA,
         )
+        assert pendente.resultado is None
+        assert pendente.liquidacao_tardia is False
         uow.commit()
 
     assert _status(factory) is PagamentoStatus.PENDENTE
@@ -204,7 +204,7 @@ def test_reconciliacao_paga_e_idempotente_no_replay() -> None:
             order_id=ORDER,
             timestamp=AGORA,
         )
-        assert primeiro is not None and not primeiro.idempotente
+        assert primeiro.resultado is not None and not primeiro.resultado.idempotente
         uow.commit()
 
     with UnitOfWorkV1(factory) as uow:
@@ -214,7 +214,7 @@ def test_reconciliacao_paga_e_idempotente_no_replay() -> None:
             order_id=ORDER,
             timestamp=AGORA,
         )
-        assert replay is not None and replay.idempotente
+        assert replay.resultado is not None and replay.resultado.idempotente
         uow.commit()
 
     assert _status(factory) is PagamentoStatus.PAGO

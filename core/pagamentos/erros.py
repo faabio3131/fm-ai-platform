@@ -32,3 +32,12 @@ class EfeitoFinanceiroFiscalBloqueado(ErroPagamento):
 
 class RegraTributariaAusente(ErroPagamento):
     """Não existe política explícita suficiente para reconhecer crédito."""
+
+
+class LiquidacaoTardiaPagamento(ErroPagamento):
+    """Liquidação de cobrança substituída/cancelada: nunca confirma.
+
+    O dinheiro pode ter entrado no gateway depois da troca de forma;
+    quem recebe este erro registra alerta auditável para conferência
+    humana e estorno orientado, sem liberar pedido/cozinha de novo.
+    """

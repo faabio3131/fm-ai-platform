@@ -837,11 +837,17 @@ class RuntimeAssistenteAtendimentoV1:
         *,
         runtime_anterior: ResultadoRuntimeAssistente,
     ) -> ResultadoRuntimeAssistente:
-        """Tentar de novo: mesma obrigação, geração idempotente do PDV."""
+        """Tentar de novo sem reapresentar cobrança expirada.
+
+        Pendente devolve a mesma cobrança; expirada/cancelada gera
+        nova obrigação/referência na mesma forma (nunca a morta com
+        validade nova inventada).
+        """
         from application.cobranca_online import (
             ErroCobrancaOnline,
-            iniciar_cobranca_online,
+            regerar_cobranca_online,
         )
+        from core.dominio.enums import PagamentoStatus
 
         checkout = runtime_anterior.resultado.checkout
         carrinho = runtime_anterior.resultado.carrinho
@@ -850,15 +856,49 @@ class RuntimeAssistenteAtendimentoV1:
         pagador = (
             carrinho.pagamento.pagador if carrinho.pagamento else None
         )
+        metodo = (
+            carrinho.pagamento.metodo
+            if carrinho.pagamento is not None
+            else checkout.metodo_pagamento
+        )
+        if metodo is None:
+            return runtime_anterior
         try:
-            cobranca = iniciar_cobranca_online(
+            regerada = regerar_cobranca_online(
                 session_factory=self._session_factory,
                 contexto=runtime_anterior.contexto.contexto_execucao,
+                pedido_id=checkout.pedido_id,
                 pagamento_id=checkout.pagamento_id,
+                metodo=metodo,
                 pagador=pagador,
+                expira_em=(
+                    checkout.cobranca.expira_em
+                    if checkout.cobranca is not None
+                    else None
+                ),
+                origem="atendente",
             )
+            cobranca = regerada.cobranca
+            # Mesma cobrança pendente: preserva a validade original
+            # conhecida em vez de exibir uma nova.
+            if (
+                not regerada.nova_obrigacao
+                and cobranca.expira_em is None
+                and checkout.cobranca is not None
+            ):
+                cobranca = replace(
+                    cobranca, expira_em=checkout.cobranca.expira_em
+                )
             novo_checkout = replace(
-                checkout, cobranca=cobranca, cobranca_erro=None
+                checkout,
+                pagamento_id=regerada.pagamento_id,
+                pagamento_status=PagamentoStatus(
+                    regerada.pagamento_status
+                ),
+                pedido_status=regerada.pedido_status,
+                cobranca=cobranca,
+                cobranca_erro=None,
+                idempotente=regerada.idempotente,
             )
         except ErroCobrancaOnline as exc:
             novo_checkout = replace(
