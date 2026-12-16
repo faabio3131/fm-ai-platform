@@ -29,7 +29,12 @@ from .modelos import (
 )
 from .repositorios import RepositorioSpoolImpressao
 
-TEMPLATE_VERSAO = "ticket_setor_v1"
+TEMPLATE_VERSAO = "ticket_setor_v2"
+
+# Único resumo de pagamento admitido no ticket de setor: a linha gerada
+# pelo sistema para recebimento na entrega/retirada. Qualquer outro texto
+# (contato, endereço, dado do pagador) é descartado na renderização.
+PREFIXO_PAGAMENTO_ENTREGA = "PAGAMENTO NA ENTREGA:"
 
 
 def _utc(instante: datetime) -> datetime:
@@ -59,10 +64,20 @@ def renderizar_ticket_setor(
     setor: SetorProducao,
     descricao_item: str,
     observacao: str | None = None,
+    resumo_pagamento: str | None = None,
 ) -> str:
-    """Renderiza só dados operacionais; nunca contato, endereço ou pagamento."""
+    """Renderiza só dados operacionais; nunca contato ou endereço.
+
+    Pagamento só entra como a linha sanitizada de recebimento na
+    entrega/retirada (``PAGAMENTO NA ENTREGA: ...``), para a cozinha e
+    quem expede saberem que a cobrança acontece na entrega. Resumo fora
+    desse formato é ignorado, nunca impresso.
+    """
     descricao = _texto_operacional(descricao_item) or producao.pedido_item_id
     nota = _texto_operacional(observacao)
+    pagamento = _texto_operacional(resumo_pagamento, 120)
+    if not pagamento.startswith(PREFIXO_PAGAMENTO_ENTREGA):
+        pagamento = ""
     linhas = [
         "=== PRODUCAO ===",
         f"SETOR: {_texto_operacional(setor.nome, 80)}",
@@ -71,6 +86,8 @@ def renderizar_ticket_setor(
         f"QTD: {_quantidade(producao.quantidade)}",
         f"PRODUCAO: {producao.producao_id}",
     ]
+    if pagamento:
+        linhas.append(pagamento)
     if nota:
         linhas.append(f"OBS: {nota}")
     linhas.append(f"TEMPLATE: {TEMPLATE_VERSAO}")
@@ -107,6 +124,7 @@ class ServicoSpoolImpressao:
         descricao_item: str,
         timestamp: datetime,
         observacao: str | None = None,
+        resumo_pagamento: str | None = None,
     ) -> ResultadoEnfileiramento:
         agora = _utc(timestamp)
         if not idempotency_key.strip():
@@ -137,6 +155,7 @@ class ServicoSpoolImpressao:
             setor=setor,
             descricao_item=descricao_item,
             observacao=observacao,
+            resumo_pagamento=resumo_pagamento,
         )
         documento_hash = _hash(conteudo)
         dedup_material = (

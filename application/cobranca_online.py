@@ -834,6 +834,50 @@ def detalhes_pagamento_pedido(
     }
 
 
+def linha_pagamento_na_entrega(
+    detalhes: dict[str, Any] | None,
+) -> str | None:
+    """Linha sanitizada do ticket de cozinha para pagamento na entrega.
+
+    Só existe para recebimento posterior ainda não baixado (dinheiro com
+    troco ou maquininha). Pix/cartão online aguardando confirmação não
+    gera linha — esse pedido nem é liberado para a cozinha. Sem contato,
+    endereço ou dado do pagador: só método e troco.
+    """
+    if not detalhes:
+        return None
+    if detalhes.get("status") in {
+        PagamentoStatus.PAGO.value,
+        PagamentoStatus.CANCELADO.value,
+    }:
+        return None
+    na_entrega = bool(detalhes.get("recebimento_posterior")) or (
+        detalhes.get("momento")
+        == MomentoPagamentoAtendimento.NA_ENTREGA.value
+    )
+    if not na_entrega:
+        return None
+    metodo = detalhes.get("metodo")
+    if metodo == MetodoPagamento.DINHEIRO.value:
+        descricao = "dinheiro"
+        troco_raw = detalhes.get("troco_para")
+        if troco_raw is not None:
+            try:
+                troco = Decimal(str(troco_raw)).quantize(Decimal("0.01"))
+            except (ArithmeticError, ValueError):
+                troco = None
+            if troco is not None and troco > 0:
+                valor = f"{troco:.2f}".replace(".", ",")
+                descricao = f"dinheiro — troco para R$ {valor}"
+    elif metodo == MetodoPagamento.CARTAO_CREDITO.value:
+        descricao = "maquininha crédito"
+    elif metodo == MetodoPagamento.CARTAO_DEBITO.value:
+        descricao = "maquininha débito"
+    else:
+        descricao = "na entrega/retirada"
+    return f"PAGAMENTO NA ENTREGA: {descricao}"
+
+
 def resolver_pedido_por_vinculo_externo(
     *,
     session_factory: SessionFactory,
