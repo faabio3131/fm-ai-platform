@@ -910,9 +910,24 @@ class ServicoAssistenteAtendimento:
         if modalidade is ModalidadePedidoAtendimento.INDEFINIDA:
             raise ErroAssistenteAtendimento("modalidade_atendimento_invalida")
         if carrinho.modalidade is not ModalidadePedidoAtendimento.INDEFINIDA:
-            if carrinho.modalidade is modalidade:
-                return resultado
-            raise ErroAssistenteAtendimento("modalidade_alterada_reconfirmacao")
+            if carrinho.modalidade is not modalidade:
+                raise ErroAssistenteAtendimento(
+                    "modalidade_alterada_reconfirmacao"
+                )
+            # Idempotente e avança: modalidade já gravada (ex.: extraída
+            # do texto "entrega") não pode prender a conversa repetindo
+            # a pergunta — recalcula a próxima etapa (P1, 16/12/2026).
+            auditoria = (*resultado.auditoria, ("modalidade", modalidade.value))
+            estado, mensagem, auditoria = _proxima_etapa(
+                carrinho=carrinho, sugestao=resultado.sugestao, auditoria=auditoria
+            )
+            return ResultadoAtendimento(
+                estado=estado,
+                mensagem=mensagem,
+                carrinho=carrinho,
+                sugestao=resultado.sugestao,
+                auditoria=auditoria,
+            )
 
         atualizado = replace(
             carrinho,

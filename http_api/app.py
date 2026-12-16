@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
 from datetime import UTC, datetime
@@ -76,6 +77,8 @@ from infra.pagamentos.pagbank_runtime import (
 from infra.seguranca.adaptador_sqlalchemy import RepositorioIdentidadesSQLAlchemy
 from infra.seguranca.segredos_sqlalchemy import EncryptedSQLAlchemySecretStore
 from infra.seguranca.session_guard import build_session_factory
+
+logger = logging.getLogger(__name__)
 
 _MAX_WEBHOOK_BYTES = 1024 * 1024
 
@@ -335,10 +338,14 @@ def build_http_app(
                     )
             return Response(status_code=status.HTTP_204_NO_CONTENT)
         except ErroProvedorExterno:
+            logger.warning("webhook WhatsApp recusado tenant=%s unidade=%s", tenant_id, unidade_id)
             return Response(status_code=status.HTTP_401_UNAUTHORIZED)
         except ErroConfiguracaoServico:
+            logger.exception("webhook WhatsApp sem configuração tenant=%s unidade=%s", tenant_id, unidade_id)
             return Response(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
         except Exception:  # noqa: BLE001 - fronteira externa fail-closed
+            # T9: nunca 503 mudo — traceback no log.
+            logger.exception("erro ao processar webhook WhatsApp tenant=%s unidade=%s", tenant_id, unidade_id)
             return Response(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
 
     @app.post(
@@ -382,10 +389,14 @@ def build_http_app(
                     )
             return Response(status_code=status.HTTP_204_NO_CONTENT)
         except ErroProvedorExterno:
+            logger.warning("webhook WhatsApp recusado tenant=%s unidade=%s", tenant_id, unidade_id)
             return Response(status_code=status.HTTP_401_UNAUTHORIZED)
         except ErroConfiguracaoServico:
+            logger.exception("webhook WhatsApp sem configuração tenant=%s unidade=%s", tenant_id, unidade_id)
             return Response(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
         except Exception:  # noqa: BLE001 - fronteira externa fail-closed
+            # T9: nunca 503 mudo — traceback no log.
+            logger.exception("erro ao processar webhook WhatsApp tenant=%s unidade=%s", tenant_id, unidade_id)
             return Response(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
 
     @app.post("/webhooks/picpay", include_in_schema=False)
