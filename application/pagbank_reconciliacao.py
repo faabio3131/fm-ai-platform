@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 
 from application.finalizacao_pagamento import finalizar_pagamento_liquidado_em_transacao
@@ -18,20 +19,34 @@ class ReconciliacaoPagBankInvalida(RuntimeError):
     pass
 
 
+@dataclass(frozen=True)
+class ResultadoReconciliacaoPagBank:
+    """Desfecho explícito da consulta PagBank.
+
+    ``liquidacao_tardia`` não é "não pago": a cobrança substituída
+    liquidou, o alerta foi gravado para conferir/estornar e quem chama
+    precisa bloquear nova cobrança e avisar o cliente para não pagar
+    de novo. Sem este sinal, a troca criava a segunda obrigação.
+    """
+
+    resultado: ResultadoPagamento | None = None
+    liquidacao_tardia: bool = False
+
+
 def reconciliar_order_pagbank_em_transacao(
     *,
     recursos: RecursosTransacionaisV1,
     adapter: AdapterPagBank,
     order_id: str,
     timestamp: datetime,
-) -> ResultadoPagamento | None:
+) -> ResultadoReconciliacaoPagBank:
     """Consulta um ORDE já vinculado e confirma apenas se o PagBank disser pago."""
 
     vinculo = recursos.pagamentos.buscar_transacao_externa(
         "pagbank", order_id, TipoTransacao.INICIACAO
     )
     if vinculo is None:
-        return None
+        return ResultadoReconciliacaoPagBank()
 
     pagamento = recursos.pagamentos.buscar_pagamento(
         vinculo.tenant_id, vinculo.unidade_id, vinculo.pagamento_id
@@ -41,7 +56,7 @@ def reconciliar_order_pagbank_em_transacao(
 
     cobranca = adapter.consultar_transacao(order_id)
     if cobranca is None:
-        return None
+        return ResultadoReconciliacaoPagBank()
 
     contexto = ContextoExecucao.sistema(
         identidade="pagbank-reconciliacao",
@@ -79,7 +94,7 @@ def reconciliar_order_pagbank_em_transacao(
             recursos.registrar_efeitos(
                 eventos=alerta.eventos, auditorias=alerta.auditorias
             )
-        return None
+        return ResultadoReconciliacaoPagBank(liquidacao_tardia=True)
     if resultado is not None and not resultado.idempotente:
         recursos.registrar_efeitos(
             eventos=resultado.eventos,
@@ -91,4 +106,4 @@ def reconciliar_order_pagbank_em_transacao(
             pagamento=resultado.pagamento,
             timestamp=timestamp,
         )
-    return resultado
+    return ResultadoReconciliacaoPagBank(resultado=resultado)

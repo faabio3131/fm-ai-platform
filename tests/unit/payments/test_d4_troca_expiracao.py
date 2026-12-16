@@ -25,6 +25,7 @@ from application.cobranca_online import (
     iniciar_cobranca_online,
     regerar_cobranca_online,
     trocar_forma_pagamento,
+    verificar_cobranca_online,
 )
 from application.pdv_asaas import receber_webhook_asaas
 from core.assistente_atendimento.atendimento_modelos import (
@@ -32,6 +33,7 @@ from core.assistente_atendimento.atendimento_modelos import (
     PreferenciaPagamentoAtendimento,
 )
 from core.dominio.dinheiro import Dinheiro
+from core.pagamentos.adapters import CobrancaProvedor
 from core.pagamentos.asaas import AdapterAsaas, CheckoutAsaas, ConfiguracaoAsaas
 from core.pagamentos.modelos import MetodoPagamento
 from core.pagamentos.modelos_orm import PagamentoORM, TransacaoPagamentoORM
@@ -423,3 +425,116 @@ def test_pagarme_link_expirado_nao_volta_como_pendente():
         method="pix",
     )
     assert link.status == "expirado"
+
+
+def test_p1_troca_recusada_sem_pagador_nao_cancela_asaas():
+    """Revisão #287 P1: substituta inviável não mata a cobrança antiga."""
+    engine, factory = _factory()
+    _seed(engine)
+    fake = FakeAsaasTroca()
+    checkout = _checkout_pix(factory, fake, "p1-sem-pagador")
+    # Cartão agora via Asaas exige pagador; sem ele a troca é recusada
+    # e a cobrança Pix anterior NÃO pode ter sido cancelada no gateway.
+    with pytest.raises(
+        ErroCobrancaOnline, match="dados_pagador_obrigatorios"
+    ):
+        trocar_forma_pagamento(
+            session_factory=factory,
+            contexto=_contexto(),
+            pedido_id=checkout.pedido_id,
+            pagamento_id_atual=checkout.pagamento_id,
+            metodo=MetodoPagamento.CARTAO_CREDITO,
+            momento=MomentoPagamentoAtendimento.AGORA,
+            idempotency_key="troca-p1-sem-pagador",
+            pagador=None,
+            adapter_factories={"asaas": FakeAsaasFactory(fake)},
+        )
+    assert fake.canceladas == []
+    assert fake.status_por_id["pay_fake1"] == "pendente"
+    pagamentos = _pagamentos(engine)
+    assert len(pagamentos) == 1  # nenhuma substituta, antiga ativa
+    assert pagamentos[0].status != "cancelado"
+
+
+class FakePagBankTroca:
+    """PagBank falso: só consulta (sem cancelamento no adapter)."""
+
+    def __init__(self) -> None:
+        self.status = "pendente"
+
+    def consultar_transacao(self, order_id):
+        return CobrancaProvedor(order_id, self.status, Dinheiro("50.00"))
+
+
+class FakePagBankFactory:
+    def __init__(self, adapter):
+        self.adapter = adapter
+
+    def construir(self, **_kwargs):
+        return self.adapter
+
+
+def test_p2_pagbank_liquidado_tarde_bloqueia_troca_e_avisa():
+    """Revisão #287 P2: liquidação tardia PagBank chega à verificação."""
+    engine, factory = _factory()
+    _seed(engine)
+    fake_asaas = FakeAsaasTroca()
+    checkout = _checkout_pix(factory, fake_asaas, "p2-pagbank-tardia")
+    # Reaponta a obrigação para PagBank (mesma forma do vínculo real:
+    # provedor no pagamento + transação de iniciação com a ORDE).
+    with Session(engine) as session:
+        pagamento = session.scalar(
+            select(PagamentoORM).where(
+                PagamentoORM.id == checkout.pagamento_id
+            )
+        )
+        pagamento.provedor = "pagbank"
+        iniciacao = session.scalar(
+            select(TransacaoPagamentoORM).where(
+                TransacaoPagamentoORM.pagamento_id == checkout.pagamento_id,
+                TransacaoPagamentoORM.tipo == "iniciacao",
+            )
+        )
+        iniciacao.provedor = "pagbank"
+        iniciacao.id_externo = "ORDE_TARDIA_1"
+        session.commit()
+    fake = FakePagBankTroca()
+    factories = {"pagbank": FakePagBankFactory(fake)}
+    troca = trocar_forma_pagamento(
+        session_factory=factory,
+        contexto=_contexto(),
+        pedido_id=checkout.pedido_id,
+        pagamento_id_atual=checkout.pagamento_id,
+        metodo=MetodoPagamento.DINHEIRO,
+        momento=MomentoPagamentoAtendimento.NA_ENTREGA,
+        idempotency_key="troca-p2-pagbank",
+        adapter_factories=factories,
+    )
+    assert troca.pagamento_id != checkout.pagamento_id
+    # Cliente pagou a cobrança PagBank antiga depois da troca.
+    fake.status = "pago"
+    # Nova troca a partir da antiga: bloqueada, sem segunda obrigação.
+    with pytest.raises(ErroCobrancaOnline, match="pagamento_ja_liquidado"):
+        trocar_forma_pagamento(
+            session_factory=factory,
+            contexto=_contexto(),
+            pedido_id=checkout.pedido_id,
+            pagamento_id_atual=checkout.pagamento_id,
+            metodo=MetodoPagamento.DINHEIRO,
+            momento=MomentoPagamentoAtendimento.NA_ENTREGA,
+            idempotency_key="troca-p2-pagbank-2",
+            adapter_factories=factories,
+        )
+    assert len(_pagamentos(engine)) == 2
+    # Verificação reporta liquidação tardia (aviso "não pague de novo"
+    # da atendente), nunca "pendente".
+    verificacao = verificar_cobranca_online(
+        session_factory=factory,
+        contexto=_contexto(),
+        pagamento_id=checkout.pagamento_id,
+        adapter_factories=factories,
+    )
+    assert verificacao.status_cobranca == "liquidacao_tardia"
+    pagamentos = _pagamentos(engine)
+    antigo = next(p for p in pagamentos if p.id == checkout.pagamento_id)
+    assert antigo.status == "cancelado"  # nunca vira pago

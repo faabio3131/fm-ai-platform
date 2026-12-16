@@ -164,7 +164,9 @@ class AplicacaoPagamentosWebV1:
                 order_id=iniciacao.id_externo,
                 timestamp=datetime.now(timezone.utc),
             )
-            if resultado is not None:
+            # Liquidação tardia também commita: o alerta de
+            # conferir/estornar gravado na reconciliação persiste.
+            if resultado.resultado is not None or resultado.liquidacao_tardia:
                 uow.commit()
 
             atualizado = uow.pagamentos.buscar_pagamento(

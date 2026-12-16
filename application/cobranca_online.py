@@ -502,11 +502,14 @@ def verificar_cobranca_online(
                 adapter_factory=factories.get("pagbank"),
                 permissoes_exigidas=_PERMISSOES_VERIFICACAO,
             )
-            status_provedor = (
-                "pago"
-                if resultado.get("status_pagamento") == "pago"
-                else "pendente"
-            )
+            if resultado.get("status_provedor") == "liquidacao_tardia":
+                status_provedor = "liquidacao_tardia"
+            else:
+                status_provedor = (
+                    "pago"
+                    if resultado.get("status_pagamento") == "pago"
+                    else "pendente"
+                )
         elif provedor == "asaas":
             resultado = verificar_cobranca_asaas_pdv(
                 contexto=ctx,
@@ -830,11 +833,34 @@ def trocar_forma_pagamento(
                         pagamento_id_atual,
                     )
                 )
+                # A substituta precisa ser viável ANTES de encerrar a
+                # cobrança anterior no gateway (cancelamento Asaas é
+                # irreversível): sem gateway homologado ou sem pagador
+                # exigido, a troca será recusada adiante e a cobrança
+                # antiga tem de continuar viva e pagável.
+                substituta_viavel = True
+                if momento is MomentoPagamentoAtendimento.AGORA:
+                    assert uow.session is not None
+                    opcoes_pre = resolver_opcoes_cobranca(
+                        session=uow.session,
+                        tenant_id=contexto.tenant_id,
+                        unidade_id=contexto.unidade_id,
+                    )
+                    provedor_pre = (
+                        opcoes_pre.pix_provedor
+                        if metodo is MetodoPagamento.PIX
+                        else opcoes_pre.cartao_provedor
+                    )
+                    substituta_viavel = provedor_pre is not None and not (
+                        _pagador_exigido(provedor_pre, metodo)
+                        and pagador is None
+                    )
                 viavel = (
                     pedido_pre is not None
                     and pedido_pre.status
                     is PedidoStatus.AGUARDANDO_CONFIRMACAO
                     and not divergente_pre
+                    and substituta_viavel
                 )
     if ja_aplicada is None and viavel:
         desfecho_gateway = _encerrar_cobranca_anterior_no_gateway(
