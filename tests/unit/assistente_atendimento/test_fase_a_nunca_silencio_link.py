@@ -181,7 +181,7 @@ class RuntimeFake:
             place_id="place-ficticio",
         )
 
-    def cotar_entrega(self, *, runtime_anterior, endereco_texto, cep):
+    def cotar_entrega(self, *, runtime_anterior, endereco_texto, cep, place_id_confirmado=None):
         self.cotacoes.append((endereco_texto, cep))
         return _runtime(
             EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO,
@@ -405,7 +405,7 @@ class RuntimeFakeCotacaoFalha(RuntimeFake):
             place_id="place-ficticio",
         )
 
-    def cotar_entrega(self, *, runtime_anterior, endereco_texto, cep):
+    def cotar_entrega(self, *, runtime_anterior, endereco_texto, cep, place_id_confirmado=None):
         self.cotacoes.append((endereco_texto, cep))
         if len(self.cotacoes) <= self.falhas:
             raise self.erro or ValueError("endereco_nao_validado")

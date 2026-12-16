@@ -12,7 +12,10 @@ from core.assistente_atendimento.atendimento_modelos import (
     CotacaoEntregaAtendimento,
     EnderecoSugeridoAtendimento,
 )
-from core.assistente_atendimento.erros import ErroAssistenteAtendimento
+from core.assistente_atendimento.erros import (
+    ErroAssistenteAtendimento,
+    ErroEnderecoConfirmadoDivergente,
+)
 from core.delivery.erros import ErroDelivery
 from core.delivery.modelos import EnderecoDelivery, cep_normalizado
 from core.delivery.servicos import _area_para_cep
@@ -307,6 +310,7 @@ class CotadorEntregaAssistenteGoogleMaps:
         cliente_ref: str,
         endereco_texto: str,
         cep_informado: str,
+        place_id_confirmado: str | None = None,
     ) -> CotacaoEntregaAtendimento:
         if not cliente_ref.strip() or not endereco_texto.strip():
             raise ErroAssistenteAtendimento("endereco_entrega_incompleto")
@@ -355,6 +359,26 @@ class CotadorEntregaAssistenteGoogleMaps:
                 )
             )
         destino_geo = compativeis[0]
+        if (
+            place_id_confirmado
+            and str(destino_geo.place_id) != place_id_confirmado.strip()
+        ):
+            # Segunda consulta devolveu outro imóvel com mesmo CEP e
+            # número: nunca cotar B com o aceite dado ao imóvel A.
+            raise ErroEnderecoConfirmadoDivergente(
+                EnderecoSugeridoAtendimento(
+                    tenant_id=contexto.tenant_id,
+                    unidade_id=contexto.unidade_id,
+                    cep=cep,
+                    numero=numero_match.group(1),
+                    logradouro=str(destino_geo.logradouro),
+                    bairro=str(destino_geo.bairro),
+                    cidade=str(destino_geo.cidade),
+                    uf=str(destino_geo.uf),
+                    endereco_formatado=str(destino_geo.endereco_formatado),
+                    place_id=str(destino_geo.place_id),
+                )
+            )
 
         endereco = EnderecoDelivery(
             endereco_id=str(

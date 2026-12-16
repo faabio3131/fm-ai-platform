@@ -61,7 +61,10 @@ from core.assistente_atendimento.contexto import (
     ContextoAtendimento,
     TipoClienteAtendimento,
 )
-from core.assistente_atendimento.erros import ErroAssistenteAtendimento
+from core.assistente_atendimento.erros import (
+    ErroAssistenteAtendimento,
+    ErroEnderecoConfirmadoDivergente,
+)
 from core.delivery.erros import ErroDelivery
 from core.dominio.enums import PagamentoStatus
 from core.dominio.ids import (
@@ -236,6 +239,9 @@ def _serializar_carrinho(carrinho: CarrinhoAtendimento | None):
                     carrinho.endereco_sugerido.carrinho_fingerprint
                 ),
                 "versao": carrinho.endereco_sugerido.versao,
+                "mensagem_proposta_id": (
+                    carrinho.endereco_sugerido.mensagem_proposta_id
+                ),
             }
             if carrinho.endereco_sugerido is not None
             else None
@@ -319,6 +325,9 @@ def _desserializar_carrinho(payload) -> CarrinhoAtendimento | None:
                     sugerido_payload.get("carrinho_fingerprint") or ""
                 ),
                 versao=str(sugerido_payload.get("versao") or ""),
+                mensagem_proposta_id=str(
+                    sugerido_payload.get("mensagem_proposta_id") or ""
+                ),
             )
             if endereco_sugerido.tenant_id != str(
                 payload["tenant_id"]
@@ -848,6 +857,13 @@ def _numero_imovel(texto: str, *, cep: str | None = None) -> str | None:
         r"(?i)\b(?:é|eh|fica)?\s*no\s+(\d{1,6}[A-Za-z]?)(?!\d)",
         sem_cep,
     )
+    if no_numero is None:
+        no_numero = re.search(
+            r"(?i)\b(?:na verdade|corrigindo|corrige(?:\s+para)?|"
+            r"o certo é|certo é)\s*(?:é|eh|para)?\s*"
+            r"(\d{1,6}[A-Za-z]?)(?!\d)",
+            sem_cep,
+        )
     if no_numero:
         return no_numero.group(1).upper()
     explicito = re.search(
@@ -1646,6 +1662,84 @@ class RuntimeCanalWhatsAppV1:
                 runtime_anterior=confirmado,
                 endereco_texto=endereco_texto,
                 cep=sugestao.cep,
+                place_id_confirmado=sugestao.place_id,
+            )
+        except ErroEnderecoConfirmadoDivergente as exc:
+            # Maps devolveu outro imóvel (B) com mesmo CEP/número.
+            # Aceite era do imóvel A: apresentar B e pedir novo aceite,
+            # sem cotar, salvar validado ou avançar para pagamento.
+            nova = exc.sugestao
+            contexto = runtime.contexto.contexto_execucao
+            if (
+                nova.tenant_id != contexto.tenant_id
+                or nova.unidade_id != contexto.unidade_id
+                or nova.cep != sugestao.cep
+                or nova.numero.casefold() != sugestao.numero.casefold()
+                or nova.place_id == sugestao.place_id
+            ):
+                nova = None
+            if nova is None:
+                return ResultadoRuntimeAssistente(
+                    contexto=confirmado.contexto,
+                    resultado=replace(
+                        confirmado.resultado,
+                        estado=EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+                        mensagem=(
+                            "Não consegui validar esse endereço agora. "
+                            "Já tenho o CEP e o número. Qual é a rua?"
+                        ),
+                        carrinho=replace(
+                            carrinho,
+                            endereco_solicitado=None,
+                            entrega=None,
+                            endereco_sugerido=None,
+                            endereco_confirmado=False,
+                        ),
+                        auditoria=(
+                            *confirmado.resultado.auditoria,
+                            ("cotacao_entrega", exc.codigo),
+                        ),
+                    ),
+                )
+            nova = replace(
+                nova,
+                conversa_id=runtime.contexto.conversa_id,
+                carrinho_fingerprint=carrinho.fingerprint,
+                versao=_versao_sugestao_endereco(
+                    nova,
+                    conversa_id=runtime.contexto.conversa_id,
+                    fingerprint=carrinho.fingerprint,
+                ),
+                mensagem_proposta_id="",
+            )
+            return ResultadoRuntimeAssistente(
+                contexto=runtime.contexto,
+                resultado=replace(
+                    runtime.resultado,
+                    estado=(
+                        EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
+                    ),
+                    mensagem=(
+                        "Conferi de novo e encontrei outro endereço para "
+                        f"esse CEP e número: {nova.rotulo_confirmacao}. "
+                        "É esse o endereço de entrega?\n"
+                        "1. Sim, confirmar\n"
+                        "2. Não, corrigir"
+                    ),
+                    carrinho=replace(
+                        carrinho,
+                        endereco_solicitado=None,
+                        endereco_cep_solicitado=nova.cep,
+                        endereco_numero_solicitado=nova.numero,
+                        endereco_sugerido=nova,
+                        endereco_confirmado=False,
+                        entrega=None,
+                    ),
+                    auditoria=(
+                        *runtime.resultado.auditoria,
+                        ("confirmacao_endereco", "place_id_divergente"),
+                    ),
+                ),
             )
         except (
             ErroDelivery,
@@ -1737,6 +1831,8 @@ class RuntimeCanalWhatsAppV1:
         mensagem_id: str,
         nome_publico: str = "atendente virtual",
         contexto_solicitante: ContextoExecucao | None = None,
+        mensagem_citada_id: str | None = None,
+        texto_citado: str | None = None,
     ) -> ResultadoRuntimeAssistente:
         estado = runtime.resultado.estado
         if estado is EstadoAtendimento.HANDOFF_HUMANO:
@@ -2110,6 +2206,37 @@ class RuntimeCanalWhatsAppV1:
                     ),
                 )
             if _confirma_endereco(texto) or _numero_escolha(texto) == 1:
+                citacao_antiga = bool(
+                    (
+                        mensagem_citada_id
+                        and mensagem_citada_id != sugestao.mensagem_proposta_id
+                    )
+                    or (
+                        texto_citado
+                        and sugestao.rotulo_confirmacao.casefold()
+                        not in texto_citado.casefold()
+                    )
+                )
+                if citacao_antiga:
+                    # "Sim" citando proposta anterior (A) não confirma
+                    # a proposta corrigida atual (B): reapresentar B.
+                    return ResultadoRuntimeAssistente(
+                        contexto=runtime.contexto,
+                        resultado=replace(
+                            runtime.resultado,
+                            mensagem=(
+                                "Esse aceite era do endereço anterior. "
+                                f"O endereço atual é: {sugestao.rotulo_confirmacao}. "
+                                "É esse o endereço de entrega?\n"
+                                "1. Sim, confirmar\n"
+                                "2. Não, corrigir"
+                            ),
+                            auditoria=(
+                                *runtime.resultado.auditoria,
+                                ("confirmacao_endereco", "citacao_antiga"),
+                            ),
+                        ),
+                    )
                 return self._cotar_endereco_confirmado(runtime, sugestao)
             ceps_correcao = _ceps_distintos(texto)
             if len(ceps_correcao) > 1:
@@ -3093,6 +3220,8 @@ class RuntimeCanalWhatsAppV1:
                     mensagem_id=mensagem.mensagem_id,
                     nome_publico=nome_publico,
                     contexto_solicitante=contexto,
+                    mensagem_citada_id=mensagem.mensagem_citada_id,
+                    texto_citado=mensagem.texto_citado,
                 )
         elif mensagem.tipo == "audio":
             if (
@@ -3389,6 +3518,51 @@ class RuntimeCanalWhatsAppV1:
                 recipient=mensagem.remetente,
                 outbound_id=outbound_id,
             )
+            carrinho_atual = runtime_atual.resultado.carrinho
+            if (
+                runtime_atual.resultado.estado
+                is EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
+                and carrinho_atual is not None
+                and carrinho_atual.endereco_sugerido is not None
+                and carrinho_atual.endereco_sugerido.mensagem_proposta_id
+                != outbound_id
+            ):
+                # Vincula proposta à mensagem enviada: citação antiga
+                # não confirma proposta corrigida posterior.
+                carimbado = ResultadoRuntimeAssistente(
+                    contexto=runtime_atual.contexto,
+                    resultado=replace(
+                        runtime_atual.resultado,
+                        carrinho=replace(
+                            carrinho_atual,
+                            endereco_sugerido=replace(
+                                carrinho_atual.endereco_sugerido,
+                                mensagem_proposta_id=outbound_id,
+                            ),
+                        ),
+                    ),
+                )
+                atual = store.obter(
+                    contexto=contexto,
+                    canal="whatsapp",
+                    recipient=mensagem.remetente,
+                )
+                if atual is not None:
+                    store.salvar(
+                        contexto=contexto,
+                        canal="whatsapp",
+                        recipient=mensagem.remetente,
+                        conversa_id=atual.conversa_id,
+                        estado=runtime_atual.resultado.estado.value,
+                        state=_serializar_runtime(carimbado),
+                        pedido_id=atual.pedido_id,
+                        pagamento_id=atual.pagamento_id,
+                        entrega_id=atual.entrega_id,
+                        ultimo_inbound_id=atual.ultimo_inbound_id,
+                        ultimo_outbound_id=outbound_id,
+                        ultimo_status_hash=atual.ultimo_status_hash,
+                        versao_esperada=atual.versao,
+                    )
             self._auditar(
                 session=db,
                 contexto=contexto,

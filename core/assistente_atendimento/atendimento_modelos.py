@@ -259,6 +259,9 @@ class EnderecoSugeridoAtendimento:
     conversa_id: str = ""
     carrinho_fingerprint: str = ""
     versao: str = ""
+    # Id da mensagem WhatsApp que apresentou esta proposta. Um "sim"
+    # citando mensagem anterior não confirma proposta corrigida.
+    mensagem_proposta_id: str = ""
 
     def __post_init__(self) -> None:
         cep = "".join(ch for ch in self.cep if ch.isdigit())

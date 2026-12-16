@@ -185,3 +185,37 @@ def test_audio_rejeita_referencia_adulterada_e_conteudo_acima_do_limite() -> Non
     )
     with pytest.raises(ErroProvedorExterno, match="excede"):
         adapter.baixar_audio_whatsapp(media_id=reference, max_bytes=2)
+
+
+def test_webhook_extrai_citacao_de_mensagem_anterior() -> None:
+    adapter = _adapter(HTTPFake([]))
+    body = json.dumps(
+        {
+            "instance": adapter.instance_name,
+            "event": "messages.upsert",
+            "data": {
+                "key": {
+                    "id": "msg-ficticia-2",
+                    "remoteJid": "5511999999999@s.whatsapp.net",
+                    "fromMe": False,
+                },
+                "message": {
+                    "extendedTextMessage": {
+                        "text": "sim",
+                        "contextInfo": {
+                            "stanzaId": "msg-ficticia-1",
+                            "quotedMessage": {
+                                "conversation": "Encontrei: Rua Exemplo Fictícia, 123"
+                            },
+                        },
+                    }
+                },
+                "messageTimestamp": 124,
+            },
+        }
+    ).encode()
+    messages = adapter.extrair_mensagens_whatsapp(
+        payload_bruto=body, assinatura="w" * 32
+    )
+    assert messages[0].mensagem_citada_id == "evo:msg-ficticia-1"
+    assert "Rua Exemplo Fictícia" in (messages[0].texto_citado or "")

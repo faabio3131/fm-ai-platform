@@ -1104,6 +1104,7 @@ class RuntimeAssistenteAtendimentoV1:
         runtime_anterior: ResultadoRuntimeAssistente,
         endereco_texto: str,
         cep: str,
+        place_id_confirmado: str | None = None,
     ) -> ResultadoRuntimeAssistente:
         cliente_ref = runtime_anterior.contexto.cliente.cliente_ref
         if cliente_ref is None:
@@ -1121,6 +1122,7 @@ class RuntimeAssistenteAtendimentoV1:
                 cliente_ref=cliente_ref,
                 endereco_texto=endereco_texto,
                 cep_informado=cep,
+                place_id_confirmado=place_id_confirmado,
             )
             EncryptedSQLAlchemyAddressStore(db).armazenar_validado(
                 contexto=contexto,
@@ -1205,6 +1207,7 @@ class RuntimeAssistenteAtendimentoV1:
             ),
             endereco_texto=endereco.endereco_formatado,
             cep=endereco.cep,
+            place_id_confirmado=endereco.place_id,
         )
 
     def recuperar_contexto_handoff(

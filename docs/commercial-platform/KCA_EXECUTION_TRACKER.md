@@ -670,5 +670,6 @@ Nenhum cliente real, trial, assinatura, billing real, usuário de homologação,
 - Branch `fix/atendente-endereco-cep-numero` sobre `production@5ee8dd6`.
 - Entrega pede CEP + número; Maps da plataforma só sugere candidato único exato/completo/ROOFTOP; cotação somente após confirmação explícita do cliente.
 - Parcial/ambíguo/divergente/indisponível: fail-closed, sem cotar, pedindo só o dado faltante. Consulta postal envia só o CEP e a rua é ajuda, nunca prova.
-- Gate offline (dados fictícios): 184 testes da atendente/Maps/simulador + 14 fitness comercial verdes; Ruff limpo nos arquivos alterados.
+- Cotação vinculada ao `place_id` confirmado; outro imóvel na segunda consulta exige novo aceite sem calcular rota. Citação da proposta anterior não confirma correção.
+- Gate offline (dados fictícios): 182 testes da atendente/Evolution + 14 fitness comercial verdes; Ruff limpo nos arquivos alterados.
 - Pendência: prova real controlada autorizada pós-merge/deploy em número dedicado/tenant autorizado. Não declarar homologado antes disso.

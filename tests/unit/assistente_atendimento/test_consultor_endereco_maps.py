@@ -7,7 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.assistente_atendimento.erros import ErroAssistenteAtendimento
+from core.assistente_atendimento.erros import (
+    ErroAssistenteAtendimento,
+    ErroEnderecoConfirmadoDivergente,
+)
 from core.integracoes.google_maps import (
     Coordenada,
     ErroGoogleMaps,
@@ -17,6 +20,7 @@ from core.seguranca.contexto import ContextoExecucao
 from infra.assistente_atendimento import entrega_maps
 from infra.assistente_atendimento.entrega_maps import (
     ConsultorEnderecoEntregaGoogleMaps,
+    CotadorEntregaAssistenteGoogleMaps,
 )
 
 CEP = "99999000"
@@ -206,3 +210,73 @@ def test_rua_postal_nao_vira_prova_se_segunda_consulta_for_parcial(monkeypatch):
         )
     assert erro.value.codigo == "endereco_maps_parcial"
     assert len(maps.consultas) == 2
+
+
+def test_cotacao_vinculada_place_id_nao_cota_outro_imovel(monkeypatch):
+    from decimal import Decimal
+
+    from core.delivery.modelos import AreaEntrega, OrigemEntrega
+
+    class MapsCotacaoFake(MapsFake):
+        def __init__(self):
+            super().__init__(
+                [
+                    [
+                        _candidato(
+                            place_id="place-ficticio-b",
+                            logradouro="Rua dos Ipês Fictícia",
+                        )
+                    ]
+                ]
+            )
+            self.rotas = []
+
+        def geocodificar(self, endereco):
+            return _candidato(place_id="place-origem-ficticia")
+
+        def calcular_rota(self, *, origem, destino):
+            self.rotas.append((origem, destino))
+            raise AssertionError("rota de B não deveria ser calculada")
+
+    maps = MapsCotacaoFake()
+    monkeypatch.setattr(entrega_maps, "_adapter_maps", lambda *_a, **_k: maps)
+    politica = SimpleNamespace(
+        obter_origem=lambda **_k: OrigemEntrega(
+            tenant_id="tenant-ficticio",
+            unidade_id="unidade-ficticia",
+            endereco_texto="Rua Origem Fictícia, 1",
+        ),
+        listar_areas=lambda **_k: [
+            AreaEntrega(
+                area_id="area-ficticia",
+                tenant_id="tenant-ficticio",
+                unidade_id="unidade-ficticia",
+                nome="Área Exemplo",
+                prefixos_cep=("99999",),
+                taxa=Decimal("5.00"),
+                sla_minutos=30,
+                sla_maxutos=45,
+                versao=1,
+            )
+        ],
+    )
+    monkeypatch.setattr(
+        entrega_maps,
+        "RepositorioPoliticaEntregaSQLAlchemy",
+        lambda _session: politica,
+    )
+    cotador = CotadorEntregaAssistenteGoogleMaps(object(), secret_store=object())
+    with pytest.raises(ErroEnderecoConfirmadoDivergente) as erro:
+        cotador.cotar(
+            contexto=_contexto(),
+            cliente_ref="cliente-ficticio",
+            endereco_texto=(
+                "Rua das Palmeiras Fictícia, 123, Jardim Exemplo, "
+                "Cidade Exemplo - SP, 99999-000"
+            ),
+            cep_informado=CEP,
+            place_id_confirmado="place-ficticio-a",
+        )
+    assert erro.value.sugestao.place_id == "place-ficticio-b"
+    assert erro.value.sugestao.logradouro == "Rua dos Ipês Fictícia"
+    assert maps.rotas == []

@@ -35,7 +35,10 @@ from core.assistente_atendimento.contexto import (
     ContextoAtendimento,
     TipoClienteAtendimento,
 )
-from core.assistente_atendimento.erros import ErroAssistenteAtendimento
+from core.assistente_atendimento.erros import (
+    ErroAssistenteAtendimento,
+    ErroEnderecoConfirmadoDivergente,
+)
 from core.seguranca.contexto import ContextoExecucao
 
 TENANT = "tenant-ficticio"
@@ -44,21 +47,28 @@ CEP = "99999000"
 NUMERO = "123"
 
 
-def _sugestao(*, numero=NUMERO, tenant_id=TENANT, unidade_id=UNIDADE):
+def _sugestao(
+    *,
+    numero=NUMERO,
+    tenant_id=TENANT,
+    unidade_id=UNIDADE,
+    logradouro="Rua das Palmeiras Fictícia",
+    place_id="place-ficticio-a",
+):
     return EnderecoSugeridoAtendimento(
         tenant_id=tenant_id,
         unidade_id=unidade_id,
         cep=CEP,
         numero=numero,
-        logradouro="Rua das Palmeiras Fictícia",
+        logradouro=logradouro,
         bairro="Jardim Exemplo",
         cidade="Cidade Exemplo",
         uf="SP",
         endereco_formatado=(
-            f"Rua das Palmeiras Fictícia, {numero}, Jardim Exemplo, "
+            f"{logradouro}, {numero}, Jardim Exemplo, "
             "Cidade Exemplo - SP, 99999-000"
         ),
-        place_id="place-ficticio",
+        place_id=place_id,
     )
 
 
@@ -128,10 +138,12 @@ class HandoffFake:
 
 
 class RuntimeFake:
-    def __init__(self, *, erro_consulta=None):
+    def __init__(self, *, erro_consulta=None, sugestoes=None, divergente=None):
         self.consultas = []
         self.cotacoes = []
         self.erro_consulta = erro_consulta
+        self.sugestoes = list(sugestoes or [])
+        self.divergente = divergente
 
     def aplicar_dados_coletados(self, *, runtime_anterior, **kwargs):
         servico = ServicoAssistenteAtendimento(
@@ -154,10 +166,17 @@ class RuntimeFake:
         self.consultas.append((cep, numero, endereco_texto))
         if self.erro_consulta:
             raise ErroAssistenteAtendimento(self.erro_consulta)
+        if self.sugestoes:
+            return self.sugestoes.pop(0)
         return _sugestao(numero=numero)
 
-    def cotar_entrega(self, *, runtime_anterior, endereco_texto, cep):
-        self.cotacoes.append((endereco_texto, cep))
+    def cotar_entrega(
+        self, *, runtime_anterior, endereco_texto, cep, place_id_confirmado=None
+    ):
+        self.cotacoes.append((endereco_texto, cep, place_id_confirmado))
+        if self.divergente is not None:
+            divergente, self.divergente = self.divergente, None
+            raise ErroEnderecoConfirmadoDivergente(divergente)
         return ResultadoRuntimeAssistente(
             contexto=runtime_anterior.contexto,
             resultado=replace(
@@ -172,12 +191,13 @@ def _canal(fake):
     return RuntimeCanalWhatsAppV1(lambda: None, runtime=fake, handoff=HandoffFake())
 
 
-def _avancar(canal, runtime, texto):
+def _avancar(canal, runtime, texto, **kwargs):
     return canal._avancar(
         runtime=runtime,
         texto=texto,
         recipient="5511999999999",
         mensagem_id="m-teste",
+        **kwargs,
     )
 
 
@@ -394,3 +414,83 @@ def test_handoff_preserva_sugestao_e_devolucao_retoma_confirmacao():
     sugerido = devolvido["resultado"]["carrinho"]["endereco_sugerido"]
     assert sugerido["versao"]
     assert fake.cotacoes == []
+
+
+def test_segunda_consulta_outro_imovel_pede_novo_aceite_sem_cotar_b():
+    imovel_b = _sugestao(
+        logradouro="Rua dos Ipês Fictícia", place_id="place-ficticio-b"
+    )
+    fake = RuntimeFake(divergente=imovel_b)
+    canal = _canal(fake)
+    atual = _avancar(canal, _runtime(), "99999-000 número 123")
+    assert atual.resultado.carrinho.endereco_sugerido.place_id == (
+        "place-ficticio-a"
+    )
+
+    atual = _avancar(canal, atual, "sim")
+    # Cotação foi tentada vinculada ao place_id de A e recusou B.
+    assert fake.cotacoes[0][2] == "place-ficticio-a"
+    assert atual.resultado.estado is (
+        EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
+    )
+    assert "outro endereço" in atual.resultado.mensagem
+    assert "Rua dos Ipês Fictícia, 123" in atual.resultado.mensagem
+    assert atual.resultado.carrinho.endereco_sugerido.place_id == (
+        "place-ficticio-b"
+    )
+    assert atual.resultado.carrinho.endereco_confirmado is False
+    assert atual.resultado.carrinho.entrega is None
+
+    # Novo aceite explícito de B cota vinculado a B.
+    atual = _avancar(canal, atual, "sim, confirmar")
+    assert fake.cotacoes[-1][2] == "place-ficticio-b"
+    assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO
+
+
+def test_correcao_a_para_b_sim_citando_mensagem_antiga_nao_confirma_b():
+    imovel_a = _sugestao()
+    imovel_b = _sugestao(
+        numero="124",
+        logradouro="Rua dos Ipês Fictícia",
+        place_id="place-ficticio-b",
+    )
+    fake = RuntimeFake(sugestoes=[imovel_a, imovel_b])
+    canal = _canal(fake)
+    atual = _avancar(canal, _runtime(), "99999-000 número 123")
+    # Proposta A foi enviada na mensagem fictícia msg-a.
+    atual = replace(
+        atual,
+        resultado=replace(
+            atual.resultado,
+            carrinho=replace(
+                atual.resultado.carrinho,
+                endereco_sugerido=replace(
+                    atual.resultado.carrinho.endereco_sugerido,
+                    mensagem_proposta_id="msg-ficticia-a",
+                ),
+            ),
+        ),
+    )
+    atual = _avancar(canal, atual, "na verdade é 124")
+    assert atual.resultado.carrinho.endereco_sugerido.place_id == (
+        "place-ficticio-b"
+    )
+    assert fake.cotacoes == []
+
+    atual = _avancar(
+        canal,
+        atual,
+        "sim",
+        mensagem_citada_id="msg-ficticia-a",
+        texto_citado=(
+            "Encontrei: Rua das Palmeiras Fictícia, 123, Jardim Exemplo, "
+            "Cidade Exemplo/SP. É esse o endereço de entrega?"
+        ),
+    )
+    assert fake.cotacoes == []
+    assert atual.resultado.estado is (
+        EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
+    )
+    assert "endereço anterior" in atual.resultado.mensagem
+    assert "Rua dos Ipês Fictícia, 124" in atual.resultado.mensagem
+    assert atual.resultado.carrinho.endereco_confirmado is False

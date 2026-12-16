@@ -223,6 +223,23 @@ class EvolutionAdapter:
         if not isinstance(text, str) and isinstance(extended, Mapping):
             text = extended.get("text")
         if isinstance(text, str) and text.strip():
+            citada_id = None
+            texto_citado = None
+            if isinstance(extended, Mapping):
+                ctx = extended.get("contextInfo")
+                if isinstance(ctx, Mapping):
+                    stanza = str(ctx.get("stanzaId", "")).strip()
+                    citada_id = f"evo:{stanza}" if stanza else None
+                    citada = ctx.get("quotedMessage")
+                    if isinstance(citada, Mapping):
+                        bruto = citada.get("conversation")
+                        ext_citada = citada.get("extendedTextMessage")
+                        if not isinstance(bruto, str) and isinstance(
+                            ext_citada, Mapping
+                        ):
+                            bruto = ext_citada.get("text")
+                        if isinstance(bruto, str) and bruto.strip():
+                            texto_citado = bruto.strip()
             return (
                 MensagemWhatsAppEntrada(
                     mensagem_id=f"evo:{message_id}",
@@ -230,6 +247,8 @@ class EvolutionAdapter:
                     tipo="text",
                     timestamp=str(data.get("messageTimestamp", "")),
                     texto=text.strip(),
+                    mensagem_citada_id=citada_id,
+                    texto_citado=texto_citado,
                 ),
             )
         audio = message.get("audioMessage")
