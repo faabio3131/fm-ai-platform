@@ -19,8 +19,13 @@ from core.ai_router import CapabilityIA, ConteudoAudioIA, SolicitacaoIA
 from core.assistente_atendimento.atendimento_modelos import (
     EstadoAtendimento,
     ModalidadePedidoAtendimento,
+    MomentoPagamentoAtendimento,
+    OpcoesPagamentoAtendimento,
+    PagadorAtendimento,
+    PreferenciaPagamentoAtendimento,
     ProdutoCatalogoAtendimento,
     ResultadoAtendimento,
+    ResultadoCheckoutAssistente,
 )
 from core.assistente_atendimento.atendimento_servicos import (
     ServicoAssistenteAtendimento,
@@ -323,11 +328,44 @@ class RuntimeAssistenteAtendimentoV1:
         self._handoff = HandoffAssistenteTransacionalV1(session_factory)
         self._checkout = CheckoutAssistenteV1(session_factory=session_factory)
 
-    def _servico(self) -> ServicoAssistenteAtendimento:
+    def _opcoes_pagamento(
+        self, contexto: ContextoExecucao
+    ) -> OpcoesPagamentoAtendimento:
+        # D4 fail-closed: sem gateway homologado em produção, a conversa
+        # só oferece pagamento na entrega/retirada.
+        try:
+            from application.cobranca_online import resolver_opcoes_cobranca
+
+            db = self._session_factory()
+            try:
+                return resolver_opcoes_cobranca(
+                    session=db,
+                    tenant_id=contexto.tenant_id,
+                    unidade_id=contexto.unidade_id,
+                )
+            finally:
+                db.close()
+        except Exception:  # noqa: BLE001
+            return OpcoesPagamentoAtendimento.somente_na_entrega()
+
+    def _servico(
+        self, contexto: ContextoExecucao | None = None
+    ) -> ServicoAssistenteAtendimento:
+        opcoes = (
+            self._opcoes_pagamento(contexto)
+            if contexto is not None
+            else OpcoesPagamentoAtendimento.somente_na_entrega()
+        )
         return ServicoAssistenteAtendimento(
             checkout=self._checkout,
             handoff=self._handoff,
+            opcoes_pagamento=opcoes,
         )
+
+    def _servico_do_runtime(
+        self, runtime: ResultadoRuntimeAssistente
+    ) -> ServicoAssistenteAtendimento:
+        return self._servico(runtime.contexto.contexto_execucao)
 
     def _tentar_cotacao_do_texto(
         self,
@@ -435,7 +473,7 @@ class RuntimeAssistenteAtendimentoV1:
         )
         runtime = ResultadoRuntimeAssistente(
             contexto=contexto_atendimento,
-            resultado=self._servico().interpretar(
+            resultado=self._servico(contexto).interpretar(
                 contexto=contexto_atendimento,
                 entrada=entrada,
                 raw_ia=raw,
@@ -598,7 +636,7 @@ class RuntimeAssistenteAtendimentoV1:
         finally:
             db.close()
 
-        novo_contexto, novo_resultado = self._servico().concluir_cadastro_cliente(
+        novo_contexto, novo_resultado = self._servico_do_runtime(runtime_anterior).concluir_cadastro_cliente(
             contexto_anterior=runtime_anterior.contexto,
             resultado=runtime_anterior.resultado,
             cliente_ref=cliente.cliente_ref,
@@ -623,14 +661,16 @@ class RuntimeAssistenteAtendimentoV1:
         pagamento=None,
         troco_para: Decimal | None = None,
         cliente_nome: str | None = None,
+        momento_pagamento: MomentoPagamentoAtendimento | None = None,
     ) -> ResultadoRuntimeAssistente:
-        atualizado = self._servico().aplicar_dados_coletados(
+        atualizado = self._servico_do_runtime(runtime_anterior).aplicar_dados_coletados(
             resultado=runtime_anterior.resultado,
             modalidade=modalidade,
             endereco_texto=endereco_texto,
             pagamento=pagamento,
             troco_para=troco_para,
             cliente_nome=cliente_nome,
+            momento_pagamento=momento_pagamento,
         )
         return ResultadoRuntimeAssistente(
             contexto=runtime_anterior.contexto,
@@ -652,7 +692,7 @@ class RuntimeAssistenteAtendimentoV1:
             )
         finally:
             db.close()
-        atualizado = self._servico().responder_oferta(
+        atualizado = self._servico_do_runtime(runtime_anterior).responder_oferta(
             contexto=runtime_anterior.contexto,
             resultado=runtime_anterior.resultado,
             aceitar=aceitar,
@@ -671,7 +711,7 @@ class RuntimeAssistenteAtendimentoV1:
         runtime_anterior: ResultadoRuntimeAssistente,
         modalidade: ModalidadePedidoAtendimento,
     ) -> ResultadoRuntimeAssistente:
-        atualizado = self._servico().definir_modalidade(
+        atualizado = self._servico_do_runtime(runtime_anterior).definir_modalidade(
             resultado=runtime_anterior.resultado,
             modalidade=modalidade,
         )
@@ -687,11 +727,214 @@ class RuntimeAssistenteAtendimentoV1:
         runtime_anterior: ResultadoRuntimeAssistente,
         metodo: MetodoPagamento,
         valor_para_troco: Decimal | None = None,
+        momento: MomentoPagamentoAtendimento | None = None,
+        pagador: PagadorAtendimento | None = None,
     ) -> ResultadoRuntimeAssistente:
-        atualizado = self._servico().definir_pagamento(
+        atualizado = self._servico_do_runtime(runtime_anterior).definir_pagamento(
             resultado=runtime_anterior.resultado,
             metodo=metodo,
             valor_para_troco=valor_para_troco,
+            momento=momento,
+            pagador=pagador,
+        )
+        return ResultadoRuntimeAssistente(
+            contexto=runtime_anterior.contexto,
+            resultado=atualizado,
+        )
+
+    def escolher_opcao_pagamento(
+        self,
+        *,
+        runtime_anterior: ResultadoRuntimeAssistente,
+        opcao: str,
+        valor_para_troco: Decimal | None = None,
+    ) -> ResultadoRuntimeAssistente:
+        atualizado = self._servico_do_runtime(
+            runtime_anterior
+        ).escolher_opcao_pagamento(
+            resultado=runtime_anterior.resultado,
+            opcao=opcao,
+            valor_para_troco=valor_para_troco,
+        )
+        return ResultadoRuntimeAssistente(
+            contexto=runtime_anterior.contexto,
+            resultado=atualizado,
+        )
+
+    def definir_pagador(
+        self,
+        *,
+        runtime_anterior: ResultadoRuntimeAssistente,
+        pagador: PagadorAtendimento,
+    ) -> ResultadoRuntimeAssistente:
+        atualizado = self._servico_do_runtime(runtime_anterior).definir_pagador(
+            resultado=runtime_anterior.resultado,
+            pagador=pagador,
+        )
+        return ResultadoRuntimeAssistente(
+            contexto=runtime_anterior.contexto,
+            resultado=atualizado,
+        )
+
+    def opcoes_pagamento(
+        self, runtime_anterior: ResultadoRuntimeAssistente
+    ) -> OpcoesPagamentoAtendimento:
+        return self._opcoes_pagamento(
+            runtime_anterior.contexto.contexto_execucao
+        )
+
+    def verificar_pagamento_online(
+        self,
+        *,
+        runtime_anterior: ResultadoRuntimeAssistente,
+    ) -> ResultadoRuntimeAssistente:
+        """Consulta autoritativa; confirma só se o provedor disser pago."""
+        from application.cobranca_online import (
+            ErroCobrancaOnline,
+            verificar_cobranca_online,
+        )
+
+        checkout = runtime_anterior.resultado.checkout
+        if checkout is None or checkout.pagamento_id is None:
+            return runtime_anterior
+        servico = self._servico_do_runtime(runtime_anterior)
+        try:
+            verificacao = verificar_cobranca_online(
+                session_factory=self._session_factory,
+                contexto=runtime_anterior.contexto.contexto_execucao,
+                pagamento_id=checkout.pagamento_id,
+                expira_em=(
+                    checkout.cobranca.expira_em
+                    if checkout.cobranca is not None
+                    else None
+                ),
+            )
+        except ErroCobrancaOnline:
+            atualizado = servico.registrar_cobranca_indisponivel(
+                resultado=runtime_anterior.resultado,
+                status_cobranca="pendente",
+            )
+            return ResultadoRuntimeAssistente(
+                contexto=runtime_anterior.contexto,
+                resultado=atualizado,
+            )
+        if verificacao.status_cobranca == "pago":
+            atualizado = servico.registrar_pagamento_online_confirmado(
+                resultado=runtime_anterior.resultado
+            )
+        else:
+            atualizado = servico.registrar_cobranca_indisponivel(
+                resultado=runtime_anterior.resultado,
+                status_cobranca=verificacao.status_cobranca,
+            )
+        return ResultadoRuntimeAssistente(
+            contexto=runtime_anterior.contexto,
+            resultado=atualizado,
+        )
+
+    def regerar_cobranca_online(
+        self,
+        *,
+        runtime_anterior: ResultadoRuntimeAssistente,
+    ) -> ResultadoRuntimeAssistente:
+        """Tentar de novo: mesma obrigação, geração idempotente do PDV."""
+        from application.cobranca_online import (
+            ErroCobrancaOnline,
+            iniciar_cobranca_online,
+        )
+
+        checkout = runtime_anterior.resultado.checkout
+        carrinho = runtime_anterior.resultado.carrinho
+        if checkout is None or checkout.pagamento_id is None or carrinho is None:
+            return runtime_anterior
+        pagador = (
+            carrinho.pagamento.pagador if carrinho.pagamento else None
+        )
+        try:
+            cobranca = iniciar_cobranca_online(
+                session_factory=self._session_factory,
+                contexto=runtime_anterior.contexto.contexto_execucao,
+                pagamento_id=checkout.pagamento_id,
+                pagador=pagador,
+            )
+            novo_checkout = replace(
+                checkout, cobranca=cobranca, cobranca_erro=None
+            )
+        except ErroCobrancaOnline as exc:
+            novo_checkout = replace(
+                checkout, cobranca=None, cobranca_erro=str(exc)
+            )
+        atualizado = self._servico_do_runtime(
+            runtime_anterior
+        ).registrar_cobranca_atualizada(
+            resultado=runtime_anterior.resultado,
+            checkout=novo_checkout,
+        )
+        return ResultadoRuntimeAssistente(
+            contexto=runtime_anterior.contexto,
+            resultado=atualizado,
+        )
+
+    def trocar_forma_pagamento(
+        self,
+        *,
+        runtime_anterior: ResultadoRuntimeAssistente,
+        metodo: MetodoPagamento,
+        momento: MomentoPagamentoAtendimento,
+        idempotency_key: str,
+        valor_para_troco: Decimal | None = None,
+        pagador: PagadorAtendimento | None = None,
+    ) -> ResultadoRuntimeAssistente:
+        """Troca forma após checkout sem perder pedido/carrinho/endereço."""
+        from application.cobranca_online import trocar_forma_pagamento
+
+        checkout = runtime_anterior.resultado.checkout
+        carrinho = runtime_anterior.resultado.carrinho
+        if checkout is None or checkout.pagamento_id is None or carrinho is None:
+            raise ValueError("checkout_ausente_para_troca")
+        pagador_efetivo = pagador or (
+            carrinho.pagamento.pagador if carrinho.pagamento else None
+        )
+        troca = trocar_forma_pagamento(
+            session_factory=self._session_factory,
+            contexto=runtime_anterior.contexto.contexto_execucao,
+            pedido_id=checkout.pedido_id,
+            pagamento_id_atual=checkout.pagamento_id,
+            metodo=metodo,
+            momento=momento,
+            idempotency_key=idempotency_key,
+            troco_para=valor_para_troco,
+            pagador=pagador_efetivo,
+            origem="atendente",
+        )
+        from core.dominio.enums import PagamentoStatus
+
+        novo_checkout = ResultadoCheckoutAssistente(
+            pedido_id=troca.pedido_id,
+            pedido_status=troca.pedido_status,
+            pagamento_id=troca.pagamento_id,
+            pagamento_status=PagamentoStatus(troca.pagamento_status),
+            metodo_pagamento=troca.metodo,
+            estoque_reservado=checkout.estoque_reservado,
+            estoque_idempotente=checkout.estoque_idempotente,
+            entrega_id=checkout.entrega_id,
+            entrega_status=checkout.entrega_status,
+            idempotente=troca.idempotente,
+            cobranca=troca.cobranca,
+            cobranca_erro=troca.cobranca_erro,
+        )
+        preferencia = PreferenciaPagamentoAtendimento(
+            metodo=metodo,
+            momento=momento,
+            valor_para_troco=valor_para_troco,
+            pagador=pagador_efetivo,
+        )
+        atualizado = self._servico_do_runtime(
+            runtime_anterior
+        ).registrar_cobranca_atualizada(
+            resultado=runtime_anterior.resultado,
+            checkout=novo_checkout,
+            preferencia=preferencia,
         )
         return ResultadoRuntimeAssistente(
             contexto=runtime_anterior.contexto,
@@ -746,7 +989,7 @@ class RuntimeAssistenteAtendimentoV1:
             runtime_anterior.contexto,
             customer_context=customer_context,
         )
-        atualizado = self._servico().aplicar_cotacao_entrega(
+        atualizado = self._servico_do_runtime(runtime_anterior).aplicar_cotacao_entrega(
             contexto=contexto_atualizado,
             resultado=runtime_anterior.resultado,
             cotacao=cotacao,
@@ -818,7 +1061,7 @@ class RuntimeAssistenteAtendimentoV1:
         metodo: MetodoPagamento,
         idempotency_key: str,
     ) -> ResultadoAtendimento:
-        return self._servico().confirmar(
+        return self._servico_do_runtime(runtime_anterior).confirmar(
             contexto=runtime_anterior.contexto,
             resultado=runtime_anterior.resultado,
             confirmacao_cliente=confirmacao_cliente,

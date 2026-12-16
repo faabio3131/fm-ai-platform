@@ -12,6 +12,10 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from sqlalchemy.orm import Session
 
 from application.finalizacao_pagamento import finalizar_pagamento_liquidado_em_transacao
+from application.pagamento_divergencia import (
+    eh_divergencia_valor,
+    registrar_divergencia_em_transacao,
+)
 from core.dominio.dinheiro import Dinheiro
 from core.pagamentos.modelos import (
     MetodoPagamento,
@@ -52,8 +56,17 @@ def _ref(contexto: ContextoExecucao, pagamento_id: str) -> str:
     return str(uuid5(NAMESPACE_URL, f"kordena-picpay-v1\0{contexto.tenant_id}\0{contexto.unidade_id}\0{pagamento_id}"))
 
 
-def _permissoes(contexto: ContextoExecucao, *, confirmar: bool = False) -> None:
+def _permissoes(
+    contexto: ContextoExecucao,
+    *,
+    confirmar: bool = False,
+    permissoes_exigidas: frozenset[Permissao] | None = None,
+) -> None:
+    # D4: atendente/cardápio chamam com contexto estreito próprio
+    # (sem PDV_OPERAR); o PDV mantém a exigência histórica.
     needed = {Permissao.PDV_OPERAR, Permissao.PAGAMENTO_REGISTRAR}
+    if permissoes_exigidas is not None:
+        needed = set(permissoes_exigidas)
     if confirmar:
         needed.add(Permissao.PAGAMENTO_CONFIRMAR)
     if not needed.issubset(contexto.permissoes):
@@ -97,8 +110,9 @@ def iniciar_pix_picpay_pdv(
     *, contexto: ContextoExecucao, pagamento_id: str, pagador: PagadorPicPay,
     session_factory: Callable[[], Session], device_ip: str | None = None,
     adapter_factory: Any | None = None,
+    permissoes_exigidas: frozenset[Permissao] | None = None,
 ) -> ResultadoPicPay:
-    _permissoes(contexto)
+    _permissoes(contexto, permissoes_exigidas=permissoes_exigidas)
     pagador.validar()
     factory = adapter_factory or PicPayAdapterFactory()
     reference = _ref(contexto, pagamento_id)
@@ -203,8 +217,9 @@ def _reconciliar_em_transacao(
 def verificar_pix_picpay_pdv(
     *, contexto: ContextoExecucao, pagamento_id: str,
     session_factory: Callable[[], Session], adapter_factory: Any | None = None,
+    permissoes_exigidas: frozenset[Permissao] | None = None,
 ) -> ResultadoPicPay:
-    _permissoes(contexto, confirmar=True)
+    _permissoes(contexto, confirmar=True, permissoes_exigidas=permissoes_exigidas)
     factory = adapter_factory or PicPayAdapterFactory()
     with UnitOfWorkV1(session_factory) as uow:
         payment = _pagamento(uow, contexto, pagamento_id)
@@ -213,10 +228,35 @@ def verificar_pix_picpay_pdv(
             session=uow.session, tenant_id=payment.tenant_id,
             unidade_id=payment.unidade_id, servico="pagamentos.pix",
         )
-        return _reconciliar_em_transacao(
-            uow=uow, contexto=contexto,
-            pagamento_id=pagamento_id, adapter=adapter,
-        )
+        try:
+            return _reconciliar_em_transacao(
+                uow=uow, contexto=contexto,
+                pagamento_id=pagamento_id, adapter=adapter,
+            )
+        except ErroPicPay as exc:
+            if not eh_divergencia_valor(exc):
+                raise
+            uow.rollback()
+            registrar_divergencia_em_transacao(
+                uow=uow,
+                tenant_id=contexto.tenant_id,
+                unidade_id=contexto.unidade_id,
+                pagamento_id=pagamento_id,
+                provedor="picpay",
+                motivo=str(exc),
+                correlation_id=contexto.correlation_id,
+            )
+            payment = _pagamento(uow, contexto, pagamento_id)
+            link = _vinculo(uow, contexto, pagamento_id)
+            return ResultadoPicPay(
+                pagamento_id=payment.id,
+                order_id=link.id_externo if link else "",
+                status_provedor="divergente",
+                status_pagamento=payment.status.value,
+                pix_copia_cola=None,
+                qr_code_base64=None,
+                idempotente=True,
+            )
 
 
 def receber_webhook_picpay(
@@ -256,8 +296,21 @@ def receber_webhook_picpay(
             trusted_ctx, binding.pagamento_id
         ):
             raise ErroPicPay("picpay_webhook_vinculo_divergente")
-        _reconciliar_em_transacao(
-            uow=uow, contexto=trusted_ctx,
-            pagamento_id=binding.pagamento_id, adapter=adapter,
-        )
+        try:
+            _reconciliar_em_transacao(
+                uow=uow, contexto=trusted_ctx,
+                pagamento_id=binding.pagamento_id, adapter=adapter,
+            )
+        except ErroPicPay as exc:
+            if not eh_divergencia_valor(exc):
+                raise
+            uow.rollback()
+            registrar_divergencia_em_transacao(
+                uow=uow,
+                tenant_id=binding.tenant_id, unidade_id=binding.unidade_id,
+                pagamento_id=binding.pagamento_id, provedor="picpay",
+                motivo=str(exc), referencia_externa=binding.id_externo,
+                correlation_id=binding.correlation_id,
+            )
+            return True
         return True

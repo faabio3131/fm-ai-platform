@@ -20,6 +20,7 @@ from application.assistente_channel_runtime import RuntimeCanalWhatsAppV1
 from application.assistente_operational_notifications import (
     notificar_status_assistente_best_effort,
 )
+from application.cobranca_online import resolver_pedido_por_vinculo_externo
 from application.commercial_billing import BillingProviderAdapterRegistryV1
 from application.finalizacao_pagamento import FinalizacaoPagamentoInvalida
 from application.gerente_ia_runtime import PlanejadorLLM, compor_runtime_gerente_ia
@@ -108,6 +109,43 @@ def _credenciais_basic(request: Request) -> tuple[str, str]:
     except (ValueError, UnicodeDecodeError) as exc:
         raise ValueError("autenticacao_invalida") from exc
     return email, password
+
+
+def _notificar_apos_webhook_pagamento(
+    *, session_factory, provedor: str, id_externo: str | None
+) -> None:
+    """D4: avisa o cliente após webhook confirmado (idempotente).
+
+    Resolve tenant/unidade/pedido pelo vínculo do ledger, nunca pelo
+    payload. Snapshot deduplicado evita mensagem repetida em webhook
+    repetido.
+    """
+    if not id_externo:
+        return
+    try:
+        resolvido = resolver_pedido_por_vinculo_externo(
+            session_factory=session_factory,
+            provedor=provedor,
+            id_externo=id_externo,
+        )
+        if resolvido is None:
+            return
+        tenant_id, unidade_id, pedido_id, correlation_id = resolvido
+        contexto = ContextoExecucao.sistema(
+            identidade=f"{provedor}-status-assistente-v1",
+            motivo="notificar mudança financeira já confirmada ao canal",
+            tenant_id=tenant_id,
+            unidade_id=unidade_id,
+            correlation_id=correlation_id,
+            solicitado_em=datetime.now(UTC),
+        )
+        notificar_status_assistente_best_effort(
+            session_factory=session_factory,
+            contexto=contexto,
+            pedido_id=pedido_id,
+        )
+    except Exception:  # notificação nunca invalida webhook
+        logger.exception("falha ao notificar status após webhook %s", provedor)
 
 
 def _extrair_order_id_nao_confiavel(payload_bruto: bytes) -> str | None:
@@ -343,7 +381,7 @@ def build_http_app(
         except ErroConfiguracaoServico:
             logger.exception("webhook WhatsApp sem configuração tenant=%s unidade=%s", tenant_id, unidade_id)
             return Response(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
-        except Exception:  # noqa: BLE001 - fronteira externa fail-closed
+        except Exception:
             # T9: nunca 503 mudo — traceback no log.
             logger.exception("erro ao processar webhook WhatsApp tenant=%s unidade=%s", tenant_id, unidade_id)
             return Response(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
@@ -394,7 +432,7 @@ def build_http_app(
         except ErroConfiguracaoServico:
             logger.exception("webhook WhatsApp sem configuração tenant=%s unidade=%s", tenant_id, unidade_id)
             return Response(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
-        except Exception:  # noqa: BLE001 - fronteira externa fail-closed
+        except Exception:
             # T9: nunca 503 mudo — traceback no log.
             logger.exception("erro ao processar webhook WhatsApp tenant=%s unidade=%s", tenant_id, unidade_id)
             return Response(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
@@ -414,6 +452,17 @@ def build_http_app(
                 event_type=request.headers.get("event-type"),
                 session_factory=session_factory,
             )
+            if result:
+                dados = payload.get("data")
+                _notificar_apos_webhook_pagamento(
+                    session_factory=session_factory,
+                    provedor="picpay",
+                    id_externo=(
+                        dados.get("merchantChargeId")
+                        if isinstance(dados, dict)
+                        else None
+                    ),
+                )
             return Response(status_code=200 if result else 204)
         except (ErroPicPay, ValueError, UnicodeDecodeError):
             return Response(status_code=401)
@@ -441,6 +490,15 @@ def build_http_app(
                 session_factory=session_factory,
                 adapter_factory=pagarme_factory,
             )
+            if processed:
+                dados = payload.get("data")
+                _notificar_apos_webhook_pagamento(
+                    session_factory=session_factory,
+                    provedor="pagarme",
+                    id_externo=(
+                        dados.get("code") if isinstance(dados, dict) else None
+                    ),
+                )
             return Response(status_code=200 if processed else 204)
         except ErroPagarMe as exc:
             if str(exc) == "pagarme_webhook_token_invalido":
@@ -465,6 +523,17 @@ def build_http_app(
                 header_token=request.headers.get("asaas-access-token"),
                 session_factory=session_factory,
             )
+            if processed:
+                pagamento = payload.get("payment")
+                _notificar_apos_webhook_pagamento(
+                    session_factory=session_factory,
+                    provedor="asaas",
+                    id_externo=(
+                        pagamento.get("id")
+                        if isinstance(pagamento, dict)
+                        else None
+                    ),
+                )
             return Response(status_code=200 if processed else 204)
         except (ValueError, UnicodeDecodeError, ErroAsaas):
             return Response(status_code=status.HTTP_401_UNAUTHORIZED)

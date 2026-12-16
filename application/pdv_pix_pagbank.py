@@ -38,8 +38,17 @@ class PixPdvCobranca:
     idempotente: bool
 
 
-def _exigir_caixa(contexto: ContextoExecucao, *, confirmar: bool = False) -> None:
+def _exigir_caixa(
+    contexto: ContextoExecucao,
+    *,
+    confirmar: bool = False,
+    permissoes_exigidas: frozenset[Permissao] | None = None,
+) -> None:
+    # D4: atendente/cardápio chamam com contexto estreito próprio
+    # (sem PDV_OPERAR); o PDV mantém a exigência histórica.
     exigidas = {Permissao.PDV_OPERAR, Permissao.PAGAMENTO_REGISTRAR}
+    if permissoes_exigidas is not None:
+        exigidas = set(permissoes_exigidas)
     if confirmar:
         exigidas.add(Permissao.PAGAMENTO_CONFIRMAR)
     if not exigidas.issubset(contexto.permissoes):
@@ -84,8 +93,9 @@ def iniciar_pix_pagbank_pdv(
     session_factory: Callable[[], Session],
     secret_store: SecretStore | None = None,
     adapter_factory: Any | None = None,
+    permissoes_exigidas: frozenset[Permissao] | None = None,
 ) -> PixPdvCobranca:
-    _exigir_caixa(contexto)
+    _exigir_caixa(contexto, permissoes_exigidas=permissoes_exigidas)
     pagamento_id = pagamento_id.strip()
     if not pagamento_id:
         raise PixPdvInvalido("pagamento_id_invalido")
@@ -139,9 +149,10 @@ def verificar_pix_pagbank_pdv(
     session_factory: Callable[[], Session],
     secret_store: SecretStore | None = None,
     adapter_factory: Any | None = None,
+    permissoes_exigidas: frozenset[Permissao] | None = None,
 ) -> dict[str, str]:
     """Consulta a fonte financeira externa; nunca aceita confirmação do browser."""
-    _exigir_caixa(contexto, confirmar=True)
+    _exigir_caixa(contexto, confirmar=True, permissoes_exigidas=permissoes_exigidas)
     pagamento_id = pagamento_id.strip()
     with UnitOfWorkV1(session_factory) as uow:
         _pagamento_pix(uow, contexto, pagamento_id)

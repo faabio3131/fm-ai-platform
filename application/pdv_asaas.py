@@ -12,6 +12,11 @@ from uuid import uuid4
 from sqlalchemy.orm import Session
 
 from application.finalizacao_pagamento import finalizar_pagamento_liquidado_em_transacao
+from application.pagamento_divergencia import (
+    eh_divergencia_valor,
+    registrar_divergencia_em_transacao,
+    registrar_divergencia_valor,
+)
 from core.dominio.dinheiro import Dinheiro
 from core.pagamentos.asaas import AdapterAsaas, ErroAsaas, PagadorAsaas
 from core.pagamentos.modelos import (
@@ -48,8 +53,17 @@ def _ref(kind: str, *parts: str) -> str:
     return "kd-" + kind + "-" + hashlib.sha256(joined).hexdigest()
 
 
-def _exigir(contexto: ContextoExecucao, *, confirmar: bool) -> None:
+def _exigir(
+    contexto: ContextoExecucao,
+    *,
+    confirmar: bool,
+    permissoes_exigidas: frozenset[Permissao] | None = None,
+) -> None:
+    # D4: atendente/cardápio chamam com contexto estreito próprio
+    # (sem PDV_OPERAR); o PDV mantém a exigência histórica.
     needed = {Permissao.PDV_OPERAR, Permissao.PAGAMENTO_REGISTRAR}
+    if permissoes_exigidas is not None:
+        needed = set(permissoes_exigidas)
     if confirmar:
         needed.add(Permissao.PAGAMENTO_CONFIRMAR)
     if not needed.issubset(contexto.permissoes):
@@ -104,8 +118,9 @@ def iniciar_cobranca_asaas_pdv(
     pagador: PagadorAsaas,
     session_factory: Callable[[], Session],
     adapter_factory: Any | None = None,
+    permissoes_exigidas: frozenset[Permissao] | None = None,
 ) -> ResultadoPagamentoAsaas:
-    _exigir(contexto, confirmar=False)
+    _exigir(contexto, confirmar=False, permissoes_exigidas=permissoes_exigidas)
     pagador.validar()
     with UnitOfWorkV1(session_factory) as uow:
         pagamento = _pagamento(uow, contexto, pagamento_id)
@@ -222,20 +237,48 @@ def verificar_cobranca_asaas_pdv(
     pagamento_id: str,
     session_factory: Callable[[], Session],
     adapter_factory: Any | None = None,
+    permissoes_exigidas: frozenset[Permissao] | None = None,
 ) -> ResultadoPagamentoAsaas:
-    _exigir(contexto, confirmar=True)
-    with UnitOfWorkV1(session_factory) as uow:
-        pagamento = _pagamento(uow, contexto, pagamento_id)
-        assert uow.session is not None
-        factory = adapter_factory or AsaasAdapterFactory()
-        adapter = factory.construir(
-            session=uow.session, tenant_id=pagamento.tenant_id,
-            unidade_id=pagamento.unidade_id,
-            servico="pagamentos.pix" if pagamento.metodo is MetodoPagamento.PIX else "pagamentos.cartao",
+    _exigir(contexto, confirmar=True, permissoes_exigidas=permissoes_exigidas)
+    try:
+        with UnitOfWorkV1(session_factory) as uow:
+            pagamento = _pagamento(uow, contexto, pagamento_id)
+            assert uow.session is not None
+            factory = adapter_factory or AsaasAdapterFactory()
+            adapter = factory.construir(
+                session=uow.session, tenant_id=pagamento.tenant_id,
+                unidade_id=pagamento.unidade_id,
+                servico="pagamentos.pix" if pagamento.metodo is MetodoPagamento.PIX else "pagamentos.cartao",
+            )
+            return _verificar_em_transacao(
+                uow=uow, contexto=contexto, pagamento_id=pagamento_id, adapter=adapter,
+            )
+    except ErroAsaas as exc:
+        if not eh_divergencia_valor(exc):
+            raise
+        # D4: valor divergente não confirma; alerta humano na Central.
+        registrar_divergencia_valor(
+            session_factory=session_factory,
+            tenant_id=contexto.tenant_id,
+            unidade_id=contexto.unidade_id,
+            pagamento_id=pagamento_id,
+            provedor="asaas",
+            motivo=str(exc),
+            correlation_id=contexto.correlation_id,
         )
-        return _verificar_em_transacao(
-            uow=uow, contexto=contexto, pagamento_id=pagamento_id, adapter=adapter,
-        )
+        with UnitOfWorkV1(session_factory) as uow:
+            pagamento = _pagamento(uow, contexto, pagamento_id)
+            vinculo = _vinculo(uow, contexto, pagamento_id)
+            return ResultadoPagamentoAsaas(
+                pagamento_id=pagamento.id,
+                order_id=vinculo.id_externo if vinculo else "",
+                status_provedor="divergente",
+                status_pagamento=pagamento.status.value,
+                pix_copia_cola=None,
+                qr_code_base64=None,
+                pagamento_url=None,
+                idempotente=True,
+            )
 
 
 def receber_webhook_asaas(
@@ -287,8 +330,21 @@ def receber_webhook_asaas(
             correlation_id=binding.correlation_id,
             solicitado_em=datetime.now(timezone.utc),
         )
-        _verificar_em_transacao(
-            uow=uow, contexto=context, pagamento_id=binding.pagamento_id,
-            adapter=adapter,
-        )
+        try:
+            _verificar_em_transacao(
+                uow=uow, contexto=context, pagamento_id=binding.pagamento_id,
+                adapter=adapter,
+            )
+        except ErroAsaas as exc:
+            if not eh_divergencia_valor(exc):
+                raise
+            uow.rollback()
+            registrar_divergencia_em_transacao(
+                uow=uow,
+                tenant_id=binding.tenant_id, unidade_id=binding.unidade_id,
+                pagamento_id=binding.pagamento_id, provedor="asaas",
+                motivo=str(exc), referencia_externa=binding.id_externo,
+                correlation_id=binding.correlation_id,
+            )
+            return True
         return True

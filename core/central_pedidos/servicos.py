@@ -10,13 +10,16 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.dominio.enums import PedidoStatus
 from core.dominio.erros import ConflitoIdempotencia
 from core.dominio.ids import IdempotencyKey, PedidoId, TenantId, UnidadeId
 from core.dominio.pedidos import Pedido
+from core.estados.maquinas import ErroTransicao
 from core.eventos.modelos import EnvelopeMensagem
+from core.pagamentos.modelos_orm import PagamentoORM
 from core.pedidos.adaptador_sqlalchemy import RepositorioPedidosSQLAlchemy
 from core.pedidos.servicos import ResultadoPedidoAutoritativo, transicionar_pedido
 from core.seguranca.auditoria import (
@@ -127,6 +130,34 @@ class ServicoComandosCentral:
             destino_canonico = PedidoStatus(destino)
         except ValueError as exc:
             raise ValueError("status_pedido_invalido") from exc
+
+        if destino_canonico is PedidoStatus.CONFIRMADO:
+            # D4: pedido com cobrança online pendente/divergente não entra
+            # na cozinha por aceite manual; só confirmação autoritativa do
+            # provedor (webhook/consulta) ou troca para na-entrega.
+            pagamentos = self._session.scalars(
+                select(PagamentoORM).where(
+                    PagamentoORM.tenant_id == contexto.tenant_id,
+                    PagamentoORM.unidade_id == contexto.unidade_id,
+                    PagamentoORM.pedido_id == pedido_id,
+                    PagamentoORM.status != "cancelado",
+                )
+            ).all()
+            for pagamento in pagamentos:
+                if pagamento.status == "pago":
+                    continue
+                if bool(pagamento.recebimento_posterior) or (
+                    pagamento.status == "aguardando_entrega"
+                ):
+                    continue
+                if pagamento.metodo in {"pix", "cartao_credito"} and (
+                    pagamento.provedor
+                ):
+                    raise ErroTransicao(
+                        "pagamento_online_pendente",
+                        "Pagamento online ainda não confirmado pelo "
+                        "provedor; pedido não pode ir para a cozinha.",
+                    )
 
         try:
             resultado = transicionar_pedido(

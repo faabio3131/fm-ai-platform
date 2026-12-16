@@ -143,7 +143,15 @@ class CentralPedidosSQLAlchemy:
                 (_decimal(p.valor_previsto) for p in ps),
                 Decimal(),
             )
-            todos_confirmados = bool(ps) and all(p.status == "pago" for p in ps)
+            vigentes = [p for p in ps if p.status != "cancelado"] or ps
+            vigente = vigentes[-1] if vigentes else None
+            todos_confirmados = bool(vigentes) and all(
+                p.status == "pago" for p in vigentes
+            )
+            na_entrega = bool(vigente) and (
+                vigente.status == "aguardando_entrega"
+                or bool(vigente.recebimento_posterior)
+            )
             situacao = (
                 "ausente"
                 if not ps
@@ -152,9 +160,25 @@ class CentralPedidosSQLAlchemy:
                     if todos_confirmados and pago >= previsto
                     else "parcial"
                     if pago > 0
+                    else "na_entrega"
+                    if na_entrega
                     else "pendente"
                 )
             )
+            detalhes = None
+            try:
+                from application.cobranca_online import (
+                    detalhes_pagamento_pedido,
+                )
+
+                detalhes = detalhes_pagamento_pedido(
+                    session=self._session,
+                    tenant_id=escopo[0],
+                    unidade_id=escopo[1],
+                    pedido_id=pedido_id,
+                )
+            except Exception:  # noqa: BLE001 - projeção segue sem detalhe
+                detalhes = None
             venda_resumo, link, rec = (
                 vendas.get(pedido_id),
                 links.get(pedido_id),
@@ -169,6 +193,17 @@ class CentralPedidosSQLAlchemy:
                 link.venda_legada_id if link else None,
                 rec.id if rec else None,
                 rec.status if rec else None,
+                metodo=detalhes.get("metodo") if detalhes else None,
+                momento=detalhes.get("momento") if detalhes else None,
+                forma_rotulo=(
+                    detalhes.get("forma_rotulo") if detalhes else None
+                ),
+                troco_para=detalhes.get("troco_para") if detalhes else None,
+                provedor=detalhes.get("provedor") if detalhes else None,
+                pagamento_status=detalhes.get("status") if detalhes else None,
+                divergencia_valor=bool(
+                    detalhes and detalhes.get("divergencia_valor")
+                ),
             )
         return retorno
 

@@ -147,10 +147,13 @@ def criar_obrigacao_pagamento(
     comanda_id: str | None = None,
     provedor: str | None = None,
     recebimento_posterior: bool = False,
+    detalhes: tuple[tuple[str, str], ...] = (),
 ) -> ResultadoPagamento:
     _autorizar(
         contexto, Permissao.PAGAMENTO_REGISTRAR, contexto.tenant_id, contexto.unidade_id
     )
+    # Sem detalhes o fingerprint é o histórico: replay de obrigação criada
+    # antes da D4 continua idempotente após o deploy.
     fp = _hash(
         pagamento_id,
         pedido_id,
@@ -158,6 +161,7 @@ def criar_obrigacao_pagamento(
         metodo,
         comanda_id,
         recebimento_posterior,
+        *((detalhes,) if detalhes else ()),
     )
 
     def op() -> ResultadoPagamento:
@@ -189,9 +193,12 @@ def criar_obrigacao_pagamento(
                 PagamentoStatus.NAO_INICIADO.value,
             )
             return ResultadoPagamento(atual, trans, None, eventos, auditorias, True)
+        # D4: dinheiro/maquininha na entrega/retirada também aguardam a
+        # entrega (baixa manual no caixa), não ficam "pendente" genérico.
         status = (
             PagamentoStatus.AGUARDANDO_ENTREGA
             if metodo == MetodoPagamento.PAGAMENTO_NA_ENTREGA
+            or recebimento_posterior
             else PagamentoStatus.PENDENTE
         )
         pagamento = Pagamento(
@@ -230,7 +237,7 @@ def criar_obrigacao_pagamento(
             timestamp,
             contexto.correlation_id,
             contexto.causation_id,
-            (),
+            tuple(detalhes),
         )
         repositorio.salvar_pagamento(pagamento, 0)
         repositorio.append_transacao(trans, fp)
@@ -660,6 +667,94 @@ def _registrar_estado_sem_valor(
             pagamento.status.value,
         )
         return ResultadoPagamento(novo, transacao, None, eventos, auditorias)
+
+    return repositorio.executar_atomicamente(op)
+
+
+def registrar_divergencia_pagamento(
+    *,
+    contexto: ContextoExecucao,
+    repositorio: RepositorioPagamentos,
+    pagamento_id: str,
+    valor_informado: Dinheiro | None,
+    motivo: str,
+    idempotency_key: str,
+    timestamp: datetime,
+    referencia_externa: str | None = None,
+) -> ResultadoPagamento:
+    """Valor divergente do provedor: não confirma, alerta conferência humana.
+
+    Registra a divergência no ledger (transação de falha com payload
+    ``divergencia_valor``) sem mudar status/saldo da obrigação. A Central
+    lê esse marcador e mostra alerta alto; idempotente por chave.
+    """
+    if not motivo.strip():
+        raise ValorPagamentoInvalido("divergencia exige motivo")
+    fp = _hash(
+        pagamento_id,
+        valor_informado.valor if valor_informado else None,
+        motivo,
+        referencia_externa,
+    )
+
+    def op() -> ResultadoPagamento:
+        pagamento = repositorio.buscar_pagamento(
+            contexto.tenant_id, contexto.unidade_id, pagamento_id
+        )
+        if not pagamento:
+            raise RecursoPagamentoIndisponivel("recurso_indisponivel")
+        existentes = repositorio.listar_transacoes(
+            contexto.tenant_id, contexto.unidade_id, pagamento_id
+        )
+        repetida = next(
+            (t for t in existentes if t.idempotency_key == idempotency_key),
+            None,
+        )
+        if repetida is not None:
+            return ResultadoPagamento(
+                pagamento, repetida, None, (), (), True
+            )
+        transacao = TransacaoPagamento(
+            str(uuid4()),
+            pagamento.id,
+            pagamento.tenant_id,
+            pagamento.unidade_id,
+            TipoTransacao.FALHA,
+            StatusTransacao.FALHOU,
+            Dinheiro(Decimal(0), pagamento.moeda),
+            pagamento.metodo,
+            pagamento.provedor,
+            referencia_externa,
+            idempotency_key,
+            timestamp,
+            timestamp,
+            contexto.correlation_id,
+            contexto.causation_id,
+            (
+                ("divergencia_valor", "1"),
+                (
+                    "valor_informado",
+                    str(valor_informado.valor)
+                    if valor_informado is not None
+                    else "desconhecido",
+                ),
+                ("valor_previsto", str(pagamento.valor_previsto.valor)),
+                ("motivo", motivo),
+            ),
+            "valor_divergente",
+        )
+        transacao = repositorio.append_transacao(transacao, fp)
+        eventos, auditorias = _efeitos(
+            contexto,
+            pagamento,
+            transacao,
+            "pagamento.divergencia_valor",
+            "pagamento.divergencia_valor",
+            pagamento.status.value,
+        )
+        return ResultadoPagamento(
+            pagamento, transacao, None, eventos, auditorias
+        )
 
     return repositorio.executar_atomicamente(op)
 

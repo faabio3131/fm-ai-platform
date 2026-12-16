@@ -33,21 +33,34 @@ from application.kordena_cota_atendimento_ia import (
 )
 from core.assistente_atendimento.atendimento_modelos import (
     CarrinhoAtendimento,
+    CobrancaOnlineAtendimento,
     CotacaoEntregaAtendimento,
     EstadoAtendimento,
     ItemCarrinhoAtendimento,
     ModalidadePedidoAtendimento,
+    MomentoPagamentoAtendimento,
+    PagadorAtendimento,
     PreferenciaPagamentoAtendimento,
     ResultadoAtendimento,
     ResultadoCheckoutAssistente,
     SugestaoProdutoAtendimento,
 )
-from core.assistente_atendimento.atendimento_servicos import OPCOES_PAGAMENTO
+from core.assistente_atendimento.atendimento_servicos import (
+    OPCAO_CARTAO_AGORA,
+    OPCAO_DINHEIRO,
+    OPCAO_MAQUININHA_CREDITO,
+    OPCAO_MAQUININHA_DEBITO,
+    OPCAO_NA_ENTREGA,
+    OPCAO_PIX_AGORA,
+    opcoes_pagamento_iniciais,
+    opcoes_pagamento_na_entrega,
+)
 from core.assistente_atendimento.contexto import (
     ClienteAtendimento,
     ContextoAtendimento,
     TipoClienteAtendimento,
 )
+from core.assistente_atendimento.erros import ErroAssistenteAtendimento
 from core.delivery.erros import ErroDelivery
 from core.dominio.enums import PagamentoStatus
 from core.dominio.ids import (
@@ -99,6 +112,8 @@ class SnapshotOperacionalAssistente:
     entrega_id: str | None
     entrega_status: str | None
     entrega_evento: str | None
+    pagamento_forma: str | None = None
+    pagamento_troco_para: str | None = None
 
     @property
     def fingerprint(self) -> str:
@@ -111,6 +126,8 @@ class SnapshotOperacionalAssistente:
             "entrega_id": self.entrega_id,
             "entrega_status": self.entrega_status,
             "entrega_evento": self.entrega_evento,
+            "pagamento_forma": self.pagamento_forma,
+            "pagamento_troco_para": self.pagamento_troco_para,
         }
         return hashlib.sha256(
             json.dumps(
@@ -157,11 +174,28 @@ def _serializar_carrinho(carrinho: CarrinhoAtendimento | None):
         }
     pagamento = None
     if carrinho.pagamento is not None:
+        pagador = carrinho.pagamento.pagador
         pagamento = {
             "metodo": carrinho.pagamento.metodo.value,
+            "momento": (
+                carrinho.pagamento.momento.value
+                if carrinho.pagamento.momento is not None
+                else None
+            ),
             "valor_para_troco": (
                 str(carrinho.pagamento.valor_para_troco)
                 if carrinho.pagamento.valor_para_troco is not None
+                else None
+            ),
+            # Pagador só vive no estado cifrado do canal; nunca em
+            # mensagem, auditoria ou log.
+            "pagador": (
+                {
+                    "nome": pagador.nome,
+                    "email": pagador.email,
+                    "documento": pagador.documento,
+                }
+                if pagador is not None
                 else None
             ),
         }
@@ -213,10 +247,31 @@ def _desserializar_carrinho(payload) -> CarrinhoAtendimento | None:
     pagamento = None
     if isinstance(pagamento_payload, dict):
         troco = pagamento_payload.get("valor_para_troco")
-        pagamento = PreferenciaPagamentoAtendimento(
-            metodo=MetodoPagamento(str(pagamento_payload["metodo"])),
-            valor_para_troco=_decimal(troco) if troco is not None else None,
-        )
+        momento_bruto = pagamento_payload.get("momento")
+        pagador_payload = pagamento_payload.get("pagador")
+        pagador = None
+        if isinstance(pagador_payload, dict):
+            try:
+                pagador = PagadorAtendimento(
+                    nome=str(pagador_payload.get("nome") or ""),
+                    email=str(pagador_payload.get("email") or ""),
+                    documento=str(pagador_payload.get("documento") or ""),
+                )
+            except ValueError:
+                pagador = None
+        try:
+            pagamento = PreferenciaPagamentoAtendimento(
+                metodo=MetodoPagamento(str(pagamento_payload["metodo"])),
+                valor_para_troco=_decimal(troco) if troco is not None else None,
+                momento=(
+                    MomentoPagamentoAtendimento(str(momento_bruto))
+                    if momento_bruto
+                    else None
+                ),
+                pagador=pagador,
+            )
+        except ValueError:
+            pagamento = None
     return CarrinhoAtendimento(
         tenant_id=str(payload["tenant_id"]),
         unidade_id=str(payload["unidade_id"]),
@@ -269,6 +324,21 @@ def _serializar_checkout(checkout: ResultadoCheckoutAssistente | None):
         "entrega_id": checkout.entrega_id,
         "entrega_status": checkout.entrega_status,
         "idempotente": checkout.idempotente,
+        "cobranca": (
+            {
+                "provedor": checkout.cobranca.provedor,
+                "status_provedor": checkout.cobranca.status_provedor,
+                "pix_copia_cola": checkout.cobranca.pix_copia_cola,
+                "qr_code_url": checkout.cobranca.qr_code_url,
+                "qr_code_base64": checkout.cobranca.qr_code_base64,
+                "pagamento_url": checkout.cobranca.pagamento_url,
+                "expira_em": checkout.cobranca.expira_em,
+                "idempotente": checkout.cobranca.idempotente,
+            }
+            if checkout.cobranca is not None
+            else None
+        ),
+        "cobranca_erro": checkout.cobranca_erro,
     }
 
 
@@ -298,6 +368,25 @@ def _desserializar_checkout(payload) -> ResultadoCheckoutAssistente | None:
             str(payload["entrega_status"]) if payload.get("entrega_status") else None
         ),
         idempotente=bool(payload.get("idempotente", False)),
+        cobranca=(
+            CobrancaOnlineAtendimento(
+                provedor=str(payload["cobranca"].get("provedor") or ""),
+                status_provedor=str(
+                    payload["cobranca"].get("status_provedor") or "pendente"
+                ),
+                pix_copia_cola=payload["cobranca"].get("pix_copia_cola"),
+                qr_code_url=payload["cobranca"].get("qr_code_url"),
+                qr_code_base64=payload["cobranca"].get("qr_code_base64"),
+                pagamento_url=payload["cobranca"].get("pagamento_url"),
+                expira_em=payload["cobranca"].get("expira_em"),
+                idempotente=bool(payload["cobranca"].get("idempotente", False)),
+            )
+            if isinstance(payload.get("cobranca"), dict)
+            else None
+        ),
+        cobranca_erro=(
+            str(payload["cobranca_erro"]) if payload.get("cobranca_erro") else None
+        ),
     )
 
 
@@ -452,21 +541,6 @@ def _modalidade(texto: str) -> ModalidadePedidoAtendimento | None:
     )
 
 
-def _metodo_pagamento(texto: str) -> MetodoPagamento | None:
-    normalizado = texto.casefold()
-    candidatos: list[MetodoPagamento] = []
-    if "pix" in normalizado:
-        candidatos.append(MetodoPagamento.PIX)
-    if "dinheiro" in normalizado:
-        candidatos.append(MetodoPagamento.DINHEIRO)
-    if "crédito" in normalizado or "credito" in normalizado:
-        candidatos.append(MetodoPagamento.CARTAO_CREDITO)
-    if "débito" in normalizado or "debito" in normalizado:
-        candidatos.append(MetodoPagamento.CARTAO_DEBITO)
-    if "pagamento na entrega" in normalizado or "pagar na entrega" in normalizado:
-        candidatos.append(MetodoPagamento.PAGAMENTO_NA_ENTREGA)
-    unicos = tuple(dict.fromkeys(candidatos))
-    return unicos[0] if len(unicos) == 1 else None
 
 
 def _troco_para(texto: str) -> Decimal | None:
@@ -477,6 +551,120 @@ def _troco_para(texto: str) -> Decimal | None:
     if match is None:
         return None
     return Decimal(match.group(1).replace(",", "."))
+
+
+def _opcoes_pagamento_auditoria(
+    runtime: ResultadoRuntimeAssistente,
+) -> list[str]:
+    bruto = next(
+        (
+            valor
+            for chave, valor in reversed(runtime.resultado.auditoria)
+            if chave == "opcoes_pagamento"
+        ),
+        None,
+    )
+    if not bruto:
+        return []
+    return [chave for chave in bruto.split(",") if chave]
+
+
+def _escolha_pagamento_texto(
+    texto: str,
+) -> tuple[MetodoPagamento, MomentoPagamentoAtendimento] | str | None:
+    """Texto livre -> (método, momento), "na_entrega" ou None (D4).
+
+    "Pix" é Pix agora; "cartão agora/link" é cartão agora; crédito/débito
+    sem "agora" é maquininha na entrega/retirada; dinheiro é na entrega.
+    """
+    normalizado = " ".join(texto.casefold().strip().split())
+    agora = MomentoPagamentoAtendimento.AGORA
+    na_entrega = MomentoPagamentoAtendimento.NA_ENTREGA
+    if "pix" in normalizado:
+        return (MetodoPagamento.PIX, agora)
+    if any(
+        termo in normalizado
+        for termo in ("cartão agora", "cartao agora", "pagar pelo link",
+                      "link de pagamento", "link seguro", "pagar online",
+                      "pagar agora")
+    ):
+        return (MetodoPagamento.CARTAO_CREDITO, agora)
+    if "maquininha" in normalizado or "maquininha" in normalizado:
+        if "débito" in normalizado or "debito" in normalizado:
+            return (MetodoPagamento.CARTAO_DEBITO, na_entrega)
+        return (MetodoPagamento.CARTAO_CREDITO, na_entrega)
+    if "dinheiro" in normalizado or _troco_para(texto) is not None:
+        return (MetodoPagamento.DINHEIRO, na_entrega)
+    if "débito" in normalizado or "debito" in normalizado:
+        return (MetodoPagamento.CARTAO_DEBITO, na_entrega)
+    if "crédito" in normalizado or "credito" in normalizado:
+        return (MetodoPagamento.CARTAO_CREDITO, na_entrega)
+    if any(
+        termo in normalizado
+        for termo in ("na entrega", "na retirada", "pagar na entrega",
+                      "pago na entrega", "pagamento na entrega",
+                      "quando chegar", "na hora da entrega")
+    ):
+        return OPCAO_NA_ENTREGA
+    if "cartão" in normalizado or "cartao" in normalizado:
+        return (MetodoPagamento.CARTAO_CREDITO, na_entrega)
+    return None
+
+
+def _parse_pagador(
+    texto: str, *, nome_conhecido: str | None = None
+) -> PagadorAtendimento | None:
+    """Nome + e-mail + CPF/CNPJ do texto; nunca ecoa os dados de volta."""
+    email_match = re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", texto)
+    documento_match = re.search(
+        r"(?<!\d)(\d{3}\.?\d{3}\.?\d{3}-?\d{2}|"
+        r"\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2})(?!\d)",
+        texto,
+    )
+    if email_match is None or documento_match is None:
+        return None
+    resto = texto.replace(email_match.group(0), " ").replace(
+        documento_match.group(0), " "
+    )
+    resto = re.sub(
+        r"(?i)\b(nome|cpf|cnpj|e-?mail|documento)\b\s*:?",
+        " ",
+        resto,
+    )
+    nome = " ".join(
+        parte.strip(" ,;:-")
+        for parte in re.split(r"[,;\n]", resto)
+        if len(parte.strip(" ,;:-")) >= 2
+    ).strip()
+    if len(nome.split()) < 2 and nome_conhecido:
+        nome = nome_conhecido
+    try:
+        return PagadorAtendimento(
+            nome=nome,
+            email=email_match.group(0),
+            documento=documento_match.group(0),
+        )
+    except ValueError:
+        return None
+
+
+def _pede_tentar_novo(texto: str) -> bool:
+    normalizado = " ".join(texto.casefold().strip().split())
+    return any(
+        termo in normalizado
+        for termo in ("tentar de novo", "tenta de novo", "gerar de novo",
+                      "nova cobrança", "nova cobranca", "reenvia",
+                      "manda de novo", "outra cobrança", "outra cobranca")
+    )
+
+
+def _ja_paguei(texto: str) -> bool:
+    normalizado = " ".join(texto.casefold().strip().split())
+    return any(
+        termo in normalizado
+        for termo in ("já paguei", "ja paguei", "paguei", "pagamento feito",
+                      "fiz o pix", "pix feito", "comprovante")
+    )
 
 
 def _cep(texto: str) -> str | None:
@@ -491,20 +679,60 @@ def _mensagem_snapshot(snapshot: SnapshotOperacionalAssistente) -> str:
         "criado": "recebido pela loja",
         "aceito": "aceito pela loja",
         "confirmado": "confirmado",
+        "aguardando_confirmacao": "aguardando confirmação da loja",
+        "enviado_producao": "na cozinha",
         "em_preparo": "em preparo na cozinha",
         "pronto": "pronto",
         "saiu_para_entrega": "saiu para entrega",
         "entregue": "entregue",
         "cancelado": "cancelado",
         "aguardando_pagamento": "aguardando confirmação do pagamento",
-        "pendente": "pendente de confirmação",
+        "pendente": "aguardando confirmação do pagamento",
+        "aguardando_entrega": "a pagar na entrega/retirada",
         "pago": "pagamento confirmado",
     }
+
     def rotulo(valor: str) -> str:
         return rotulos.get(valor, valor.replace("_", " "))
-    partes = [f"Seu pedido está {rotulo(snapshot.pedido_status)}."]
-    if snapshot.pagamento_status is not None:
-        partes.append(f"Pagamento: {rotulo(snapshot.pagamento_status)}.")
+
+    # Verdade na conversa: "pagamento confirmado/cozinha" só com pago.
+    if snapshot.pagamento_status == "pago" and snapshot.pedido_status in {
+        "confirmado",
+        "enviado_producao",
+        "em_preparo",
+        "pronto",
+        "saiu_para_entrega",
+        "entregue",
+    }:
+        partes = [(
+            "Pagamento confirmado ✅ Seu pedido está "
+            f"{rotulo(snapshot.pedido_status)}."
+        )]
+    elif snapshot.pagamento_status == "pendente" and (
+        snapshot.pedido_status == "aguardando_confirmacao"
+    ):
+        partes = [(
+            "Seu pedido está aguardando a confirmação do pagamento. "
+            "Assim que o banco confirmar, ele entra na cozinha e eu "
+            "te aviso por aqui."
+        )]
+    else:
+        partes = [f"Seu pedido está {rotulo(snapshot.pedido_status)}."]
+        if snapshot.pagamento_status is not None:
+            detalhe_forma = (
+                f" ({snapshot.pagamento_forma})"
+                if snapshot.pagamento_forma
+                else ""
+            )
+            troco = (
+                f", troco para R$ {Decimal(snapshot.pagamento_troco_para):.2f}"
+                if snapshot.pagamento_troco_para
+                else ""
+            )
+            partes.append(
+                f"Pagamento: {rotulo(snapshot.pagamento_status)}"
+                f"{detalhe_forma}{troco}."
+            )
     if snapshot.entrega_status is not None:
         partes.append(f"Entrega: {rotulo(snapshot.entrega_status)}.")
     partes.append("Quer fazer um novo pedido? É só me dizer o que você quer.")
@@ -598,10 +826,16 @@ def _extrair_dados(texto: str) -> dict[str, object]:
         endereco = texto.strip()
         if modalidade is None:
             modalidade = ModalidadePedidoAtendimento.ENTREGA
+    escolha = _escolha_pagamento_texto(texto)
+    pagamento = None
+    momento = None
+    if isinstance(escolha, tuple):
+        pagamento, momento = escolha
     return {
         "modalidade": modalidade,
         "endereco_texto": endereco,
-        "pagamento": _metodo_pagamento(texto),
+        "pagamento": pagamento,
+        "momento_pagamento": momento,
         "troco_para": _troco_para(texto),
     }
 
@@ -808,6 +1042,23 @@ class RuntimeCanalWhatsAppV1:
                 )
                 .limit(1)
             )
+        forma = None
+        troco_para = None
+        try:
+            from application.cobranca_online import detalhes_pagamento_pedido
+
+            detalhes = detalhes_pagamento_pedido(
+                session=session,
+                tenant_id=contexto.tenant_id,
+                unidade_id=contexto.unidade_id,
+                pedido_id=pedido_id,
+            )
+            if detalhes is not None:
+                forma = detalhes.get("forma_rotulo")
+                troco_para = detalhes.get("troco_para")
+        except Exception:  # noqa: BLE001 - snapshot segue sem detalhe
+            forma = None
+            troco_para = None
         return SnapshotOperacionalAssistente(
             pedido_id=pedido_id,
             pedido_status=str(pedido.status),
@@ -815,6 +1066,8 @@ class RuntimeCanalWhatsAppV1:
             pagamento_status=(
                 str(pagamento.status) if pagamento is not None else None
             ),
+            pagamento_forma=forma,
+            pagamento_troco_para=troco_para,
             producao_status=producao,
             entrega_id=str(entrega.id) if entrega is not None else None,
             entrega_status=str(entrega.status) if entrega is not None else None,
@@ -984,6 +1237,7 @@ class RuntimeCanalWhatsAppV1:
                 endereco_texto=dados["endereco_texto"],
                 pagamento=dados["pagamento"],
                 troco_para=dados["troco_para"],
+                momento_pagamento=dados.get("momento_pagamento"),
             )
         return runtime, dados
 
@@ -1004,7 +1258,9 @@ class RuntimeCanalWhatsAppV1:
                 contexto=runtime.contexto,
                 resultado=replace(runtime.resultado, mensagem=""),
             )
-        if _pede_status(texto):
+        if _pede_status(texto) and estado is not (
+            EstadoAtendimento.AGUARDANDO_PAGAMENTO_ONLINE
+        ):
             checkout = runtime.resultado.checkout
             if checkout is None:
                 return ResultadoRuntimeAssistente(
@@ -1208,6 +1464,7 @@ class RuntimeCanalWhatsAppV1:
                     endereco_texto=dados["endereco_texto"],
                     pagamento=dados["pagamento"],
                     troco_para=dados["troco_para"],
+                    momento_pagamento=dados.get("momento_pagamento"),
                 )
             modalidade = _modalidade(texto)
             numero = _numero_escolha(texto)
@@ -1253,6 +1510,7 @@ class RuntimeCanalWhatsAppV1:
                     endereco_texto=dados["endereco_texto"],
                     pagamento=dados["pagamento"],
                     troco_para=dados["troco_para"],
+                    momento_pagamento=dados.get("momento_pagamento"),
                 )
             cc = definido.contexto.customer_context
             carrinho_def = definido.resultado.carrinho
@@ -1364,31 +1622,154 @@ class RuntimeCanalWhatsAppV1:
                         auditoria=(*runtime.resultado.auditoria,
                             ("cotacao_entrega", codigo or "erro"))))
 
-        if estado is EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO:
-            metodo = _metodo_pagamento(texto)
-            numero = _numero_escolha(texto)
-            if metodo is None and numero is not None and 1 <= numero <= len(
-                OPCOES_PAGAMENTO
-            ):
-                metodo = OPCOES_PAGAMENTO[numero - 1]
-            if metodo is None:
-                if _tentativas(runtime, "tentativas_pagamento") >= 1:
+        if estado is EstadoAtendimento.AGUARDANDO_DADOS_PAGADOR:
+            escolha = _escolha_pagamento_texto(texto)
+            if escolha == OPCAO_NA_ENTREGA:
+                return self._runtime.escolher_opcao_pagamento(
+                    runtime_anterior=runtime, opcao=OPCAO_NA_ENTREGA
+                )
+            carrinho = runtime.resultado.carrinho
+            nome_conhecido = (
+                (carrinho.cliente_nome if carrinho else None)
+                or runtime.contexto.cliente.nome
+            )
+            pagador = _parse_pagador(texto, nome_conhecido=nome_conhecido)
+            if pagador is None:
+                if _tentativas(runtime, "tentativas_pagador") >= 2:
                     return self._handoff_resultado(
                         runtime=runtime,
-                        motivo="forma_pagamento_nao_resolvida",
+                        motivo="dados_pagador_nao_resolvidos",
                     )
                 return _com_tentativa(
                     runtime,
-                    "tentativas_pagamento",
-                    "Não entendi a forma de pagamento. Escolha uma opção:\n"
-                    "1. Pix\n2. cartão de crédito\n3. cartão de débito\n"
-                    "4. dinheiro\n5. pagamento na entrega\n"
-                    "Responda com o número ou o nome.",
+                    "tentativas_pagador",
+                    "Não consegui validar os dados para gerar a cobrança. "
+                    "Me passa seu nome completo, CPF e e-mail, por "
+                    "exemplo: Maria Silva, 123.456.789-09, "
+                    "maria@email.com. Se preferir, responda na entrega "
+                    "para pagar na entrega/retirada.",
                 )
-            return self._runtime.definir_pagamento(
-                runtime_anterior=runtime,
-                metodo=metodo,
-                valor_para_troco=_troco_para(texto),
+            return self._runtime.definir_pagador(
+                runtime_anterior=runtime, pagador=pagador
+            )
+
+        if estado is EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO:
+            opcoes_exibidas = _opcoes_pagamento_auditoria(runtime)
+            if not opcoes_exibidas:
+                opcoes_exibidas = list(
+                    opcoes_pagamento_iniciais(
+                        self._runtime.opcoes_pagamento(runtime)
+                    )
+                )
+            numero = _numero_escolha(texto)
+            if (
+                numero is not None
+                and opcoes_exibidas
+                and 1 <= numero <= len(opcoes_exibidas)
+            ):
+                try:
+                    return self._runtime.escolher_opcao_pagamento(
+                        runtime_anterior=runtime,
+                        opcao=opcoes_exibidas[numero - 1],
+                        valor_para_troco=_troco_para(texto),
+                    )
+                except ErroAssistenteAtendimento:
+                    pass
+            escolha = _escolha_pagamento_texto(texto)
+            if escolha == OPCAO_NA_ENTREGA and (
+                not opcoes_exibidas or OPCAO_NA_ENTREGA in opcoes_exibidas
+            ):
+                return self._runtime.escolher_opcao_pagamento(
+                    runtime_anterior=runtime, opcao=OPCAO_NA_ENTREGA
+                )
+            if isinstance(escolha, tuple):
+                metodo_escolhido, momento_escolhido = escolha
+                # Na segunda pergunta (na entrega), dinheiro/maquininha
+                # são a resposta; Pix/cartão agora também pode trocar.
+                try:
+                    return self._runtime.definir_pagamento(
+                        runtime_anterior=runtime,
+                        metodo=metodo_escolhido,
+                        valor_para_troco=_troco_para(texto),
+                        momento=momento_escolhido,
+                    )
+                except ErroAssistenteAtendimento as exc:
+                    if exc.codigo in {
+                        "pix_agora_indisponivel",
+                        "cartao_agora_indisponivel",
+                    }:
+                        opcoes_reais = self._runtime.opcoes_pagamento(runtime)
+                        chaves = opcoes_pagamento_iniciais(opcoes_reais)
+                        rotulos = {
+                            OPCAO_PIX_AGORA: "Pix agora",
+                            OPCAO_CARTAO_AGORA: "Cartão agora (link seguro)",
+                            OPCAO_NA_ENTREGA: "Na entrega/retirada",
+                        }
+                        lista = "\n".join(
+                            f"{i}. {rotulos[chave]}"
+                            for i, chave in enumerate(chaves, start=1)
+                        )
+                        return ResultadoRuntimeAssistente(
+                            contexto=runtime.contexto,
+                            resultado=replace(
+                                runtime.resultado,
+                                mensagem=(
+                                    "Essa forma online não está disponível "
+                                    "nesta loja no momento. Como você "
+                                    f"prefere pagar?\n{lista}\n"
+                                    "Responda com o número ou o nome."
+                                ),
+                                auditoria=(
+                                    *runtime.resultado.auditoria,
+                                    (
+                                        "opcoes_pagamento",
+                                        ",".join(chaves),
+                                    ),
+                                ),
+                            ),
+                        )
+                    raise
+            if _tentativas(runtime, "tentativas_pagamento") >= 1:
+                return self._handoff_resultado(
+                    runtime=runtime,
+                    motivo="forma_pagamento_nao_resolvida",
+                )
+            etapa_na_entrega = bool(opcoes_exibidas) and all(
+                chave
+                in {
+                    OPCAO_DINHEIRO,
+                    OPCAO_MAQUININHA_CREDITO,
+                    OPCAO_MAQUININHA_DEBITO,
+                }
+                for chave in opcoes_exibidas
+            )
+            if etapa_na_entrega:
+                pergunta = (
+                    "Na entrega/retirada, como você prefere?\n"
+                    "1. Dinheiro\n"
+                    "2. Cartão na maquininha (crédito)\n"
+                    "3. Cartão na maquininha (débito)\n"
+                    "Responda com o número ou o nome."
+                )
+            else:
+                opcoes_reais = self._runtime.opcoes_pagamento(runtime)
+                chaves = opcoes_pagamento_iniciais(opcoes_reais)
+                rotulos = {
+                    OPCAO_PIX_AGORA: "Pix agora",
+                    OPCAO_CARTAO_AGORA: "Cartão agora (link seguro)",
+                    OPCAO_NA_ENTREGA: "Na entrega/retirada",
+                }
+                lista = "\n".join(
+                    f"{i}. {rotulos[chave]}"
+                    for i, chave in enumerate(chaves, start=1)
+                )
+                pergunta = (
+                    "Não entendi a forma de pagamento. Como você "
+                    f"prefere pagar?\n{lista}\n"
+                    "Responda com o número ou o nome."
+                )
+            return _com_tentativa(
+                runtime, "tentativas_pagamento", pergunta
             )
 
         if estado is EstadoAtendimento.AGUARDANDO_CONFIRMACAO_CLIENTE:
@@ -1398,13 +1779,48 @@ class RuntimeCanalWhatsAppV1:
                     runtime=runtime,
                     motivo="estado_confirmacao_inconsistente",
                 )
-            metodo_novo = _metodo_pagamento(texto)
-            if metodo_novo is not None and metodo_novo is not carrinho.pagamento.metodo:
-                return self._runtime.definir_pagamento(
-                    runtime_anterior=runtime,
-                    metodo=metodo_novo,
-                    valor_para_troco=_troco_para(texto),
+            escolha = _escolha_pagamento_texto(texto)
+            if escolha == OPCAO_NA_ENTREGA and carrinho.pagamento.online:
+                return self._runtime.escolher_opcao_pagamento(
+                    runtime_anterior=runtime, opcao=OPCAO_NA_ENTREGA
                 )
+            if isinstance(escolha, tuple):
+                metodo_novo, momento_novo = escolha
+                troco_novo = _troco_para(texto)
+                if (
+                    metodo_novo is not carrinho.pagamento.metodo
+                    or momento_novo is not carrinho.pagamento.momento
+                    or (
+                        troco_novo is not None
+                        and troco_novo
+                        != carrinho.pagamento.valor_para_troco
+                    )
+                ):
+                    try:
+                        return self._runtime.definir_pagamento(
+                            runtime_anterior=runtime,
+                            metodo=metodo_novo,
+                            valor_para_troco=troco_novo,
+                            momento=momento_novo,
+                        )
+                    except ErroAssistenteAtendimento as exc:
+                        if exc.codigo in {
+                            "pix_agora_indisponivel",
+                            "cartao_agora_indisponivel",
+                        }:
+                            return ResultadoRuntimeAssistente(
+                                contexto=runtime.contexto,
+                                resultado=replace(
+                                    runtime.resultado,
+                                    mensagem=(
+                                        "Essa forma online não está "
+                                        "disponível nesta loja no "
+                                        "momento. "
+                                        + runtime.resultado.mensagem
+                                    ),
+                                ),
+                            )
+                        raise
             if not _afirmativo(texto):
                 return ResultadoRuntimeAssistente(
                     contexto=runtime.contexto,
@@ -1427,6 +1843,157 @@ class RuntimeCanalWhatsAppV1:
                 contexto=runtime.contexto,
                 resultado=final,
             )
+
+        if estado is EstadoAtendimento.AGUARDANDO_PAGAMENTO_ONLINE:
+            # Primeiro a verdade: consulta autoritativa ao provedor.
+            verificado = self._runtime.verificar_pagamento_online(
+                runtime_anterior=runtime
+            )
+            if (
+                verificado.resultado.estado
+                is EstadoAtendimento.CHECKOUT_REGISTRADO
+            ):
+                return verificado
+            status_auditoria = dict(verificado.resultado.auditoria).get(
+                "cobranca_online_status"
+            )
+            if status_auditoria == "divergente":
+                return self._handoff_resultado(
+                    runtime=verificado,
+                    motivo="pagamento_valor_divergente",
+                    mensagem_contexto=verificado.resultado.mensagem,
+                )
+            escolha = _escolha_pagamento_texto(texto)
+            quer_trocar = escolha is not None and not _ja_paguei(texto)
+            if _pede_tentar_novo(texto) or (
+                status_auditoria in {"expirado", "recusado", "cancelado"}
+                and _afirmativo(texto)
+            ):
+                return self._runtime.regerar_cobranca_online(
+                    runtime_anterior=verificado
+                )
+            if quer_trocar:
+                checkout_atual = verificado.resultado.checkout
+                carrinho_atual = verificado.resultado.carrinho
+                if escolha == OPCAO_NA_ENTREGA:
+                    # Abre a segunda pergunta sem perder o pedido: a
+                    # troca efetiva acontece na escolha dinheiro/
+                    # maquininha; aqui só perguntamos como paga.
+                    return ResultadoRuntimeAssistente(
+                        contexto=verificado.contexto,
+                        resultado=replace(
+                            verificado.resultado,
+                            mensagem=(
+                                "Sem problema, seu pedido e endereço "
+                                "continuam guardados. Na "
+                                "entrega/retirada, como você prefere?\n"
+                                "1. Dinheiro\n"
+                                "2. Cartão na maquininha (crédito)\n"
+                                "3. Cartão na maquininha (débito)\n"
+                                "Responda com o número ou o nome."
+                            ),
+                            auditoria=(
+                                *verificado.resultado.auditoria,
+                                (
+                                    "opcoes_pagamento",
+                                    ",".join(
+                                        opcoes_pagamento_na_entrega()
+                                    ),
+                                ),
+                                ("troca_forma_pendente", "na_entrega"),
+                            ),
+                        ),
+                    )
+                metodo_troca, momento_troca = escolha  # type: ignore[misc]
+                if (
+                    checkout_atual is not None
+                    and carrinho_atual is not None
+                    and carrinho_atual.pagamento is not None
+                    and metodo_troca is carrinho_atual.pagamento.metodo
+                    and momento_troca is carrinho_atual.pagamento.momento
+                    and status_auditoria
+                    not in {"expirado", "recusado", "cancelado"}
+                ):
+                    # Mesma forma: só relembra a cobrança pendente.
+                    return verificado
+                try:
+                    return self._runtime.trocar_forma_pagamento(
+                        runtime_anterior=verificado,
+                        metodo=metodo_troca,
+                        momento=momento_troca,
+                        idempotency_key=f"wa:{mensagem_id}:troca",
+                        valor_para_troco=_troco_para(texto),
+                    )
+                except Exception as exc:  # noqa: BLE001 - nunca silêncio
+                    codigo = str(exc)
+                    if "divergencia" in codigo:
+                        return self._handoff_resultado(
+                            runtime=verificado,
+                            motivo="pagamento_valor_divergente",
+                            mensagem_contexto=verificado.resultado.mensagem,
+                        )
+                    return ResultadoRuntimeAssistente(
+                        contexto=verificado.contexto,
+                        resultado=replace(
+                            verificado.resultado,
+                            mensagem=(
+                                "Não consegui trocar a forma de "
+                                "pagamento agora, mas seu pedido "
+                                "continua guardado. Quer tentar de "
+                                "novo ou prefere pagar na "
+                                "entrega/retirada?"
+                            ),
+                        ),
+                    )
+            numero = _numero_escolha(texto)
+            opcoes_exibidas = _opcoes_pagamento_auditoria(verificado)
+            if (
+                numero is not None
+                and opcoes_exibidas
+                and 1 <= numero <= len(opcoes_exibidas)
+                and dict(verificado.resultado.auditoria).get(
+                    "troca_forma_pendente"
+                )
+                == "na_entrega"
+            ):
+                mapa = {
+                    OPCAO_DINHEIRO: (
+                        MetodoPagamento.DINHEIRO,
+                        MomentoPagamentoAtendimento.NA_ENTREGA,
+                    ),
+                    OPCAO_MAQUININHA_CREDITO: (
+                        MetodoPagamento.CARTAO_CREDITO,
+                        MomentoPagamentoAtendimento.NA_ENTREGA,
+                    ),
+                    OPCAO_MAQUININHA_DEBITO: (
+                        MetodoPagamento.CARTAO_DEBITO,
+                        MomentoPagamentoAtendimento.NA_ENTREGA,
+                    ),
+                }
+                metodo_troca, momento_troca = mapa[opcoes_exibidas[numero - 1]]
+                try:
+                    return self._runtime.trocar_forma_pagamento(
+                        runtime_anterior=verificado,
+                        metodo=metodo_troca,
+                        momento=momento_troca,
+                        idempotency_key=f"wa:{mensagem_id}:troca",
+                        valor_para_troco=_troco_para(texto),
+                    )
+                except Exception:  # noqa: BLE001 - nunca silêncio
+                    return ResultadoRuntimeAssistente(
+                        contexto=verificado.contexto,
+                        resultado=replace(
+                            verificado.resultado,
+                            mensagem=(
+                                "Não consegui trocar a forma de "
+                                "pagamento agora, mas seu pedido "
+                                "continua guardado. Quer tentar de "
+                                "novo ou prefere falar com um "
+                                "atendente?"
+                            ),
+                        ),
+                    )
+            return verificado
 
         if estado is EstadoAtendimento.CHECKOUT_REGISTRADO:
             checkout = runtime.resultado.checkout

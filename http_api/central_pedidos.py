@@ -37,6 +37,18 @@ class CentralFinanceiroOut(BaseModel):
     venda_legada_id: str | None
     reconciliacao_id: str | None
     reconciliacao_status: str | None
+    metodo: str | None = None
+    momento: str | None = None
+    forma_rotulo: str | None = None
+    troco_para: str | None = None
+    provedor: str | None = None
+    pagamento_status: str | None = None
+    divergencia_valor: bool = False
+
+
+class CentralBaixaPagamentoIn(BaseModel):
+    referencia_terminal: str | None = Field(default=None, max_length=80)
+    autorizado_no_terminal: bool = False
 
 
 class CentralItemResumoOut(BaseModel):
@@ -153,6 +165,15 @@ def _financeiro_out(financeiro: Any) -> dict[str, Any]:
         "venda_legada_id": financeiro.venda_legada_id,
         "reconciliacao_id": financeiro.reconciliacao_id,
         "reconciliacao_status": financeiro.reconciliacao_status,
+        "metodo": getattr(financeiro, "metodo", None),
+        "momento": getattr(financeiro, "momento", None),
+        "forma_rotulo": getattr(financeiro, "forma_rotulo", None),
+        "troco_para": getattr(financeiro, "troco_para", None),
+        "provedor": getattr(financeiro, "provedor", None),
+        "pagamento_status": getattr(financeiro, "pagamento_status", None),
+        "divergencia_valor": bool(
+            getattr(financeiro, "divergencia_valor", False)
+        ),
     }
 
 
@@ -402,6 +423,42 @@ def build_central_pedidos_router(
             )
             return _transicao_out(resultado)
         except Exception as exc:  # noqa: BLE001 - boundary HTTP fail-closed
+            return _erro_http(exc)
+
+    @router.post("/{pedido_id}/pagamento/baixa", response_model=None)
+    def baixar_pagamento_na_entrega(
+        pedido_id: str,
+        payload: CentralBaixaPagamentoIn,
+        request: Request,
+    ) -> dict[str, Any] | JSONResponse:
+        """Baixa manual dinheiro/maquininha na entrega/retirada (D4)."""
+        try:
+            with session_factory() as session:
+                contexto = _contexto_central(
+                    request,
+                    session,
+                    auth_runtime=auth_runtime,
+                )
+            from application.baixa_pagamento_entrega import (
+                baixar_pagamento_na_entrega as _baixar,
+            )
+
+            resultado = _baixar(
+                contexto=contexto,
+                pedido_id=pedido_id,
+                referencia_terminal=payload.referencia_terminal,
+                autorizado_no_terminal=payload.autorizado_no_terminal,
+                session_factory=session_factory,
+            )
+            return {
+                "pedido_id": resultado.pedido_id,
+                "pagamento_id": resultado.pagamento_id,
+                "pagamento_status": resultado.pagamento_status,
+                "metodo": resultado.metodo,
+                "forma_rotulo": resultado.forma_rotulo,
+                "idempotente": resultado.idempotente,
+            }
+        except Exception as exc:  # noqa: BLE001 - boundary HTTP
             return _erro_http(exc)
 
     @router.post(

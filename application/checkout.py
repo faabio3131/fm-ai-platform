@@ -50,6 +50,8 @@ class ComandoCheckoutV1:
     provedor_pagamento: str | None = None
     recebimento_posterior: bool = False
     valor_recebido: Dinheiro | None = None
+    # D4: momento/forma/troco gravados na obrigação (entregador/caixa/Central).
+    detalhes_pagamento: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -140,6 +142,7 @@ def executar_checkout_em_transacao(
             timestamp=comando.timestamp,
             provedor=comando.provedor_pagamento,
             recebimento_posterior=comando.recebimento_posterior,
+            detalhes=comando.detalhes_pagamento,
         )
         if not pagamento.idempotente:
             recursos.registrar_efeitos(

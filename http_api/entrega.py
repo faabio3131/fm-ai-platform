@@ -259,10 +259,41 @@ def _contexto_logistico(session: Session, entrega: Any) -> dict[str, Any]:
     }
 
 
+def _pagamento_entrega_out(
+    session: Session, contexto: ContextoExecucao, entrega: Any
+) -> dict[str, Any] | None:
+    """Forma que o entregador precisa ver (sem PII do pagador)."""
+    try:
+        from application.cobranca_online import detalhes_pagamento_pedido
+
+        detalhes = detalhes_pagamento_pedido(
+            session=session,
+            tenant_id=contexto.tenant_id,
+            unidade_id=contexto.unidade_id,
+            pedido_id=entrega.pedido_id,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    if detalhes is None:
+        return None
+    return {
+        "pagamento_id": detalhes["pagamento_id"],
+        "status": detalhes["status"],
+        "metodo": detalhes["metodo"],
+        "momento": detalhes.get("momento"),
+        "forma_rotulo": detalhes.get("forma_rotulo"),
+        "troco_para": detalhes.get("troco_para"),
+        "valor_previsto": detalhes["valor_previsto"],
+        "valor_pago": detalhes["valor_pago"],
+        "recebimento_posterior": detalhes["recebimento_posterior"],
+    }
+
+
 def _entrega_out(
     entrega: Any,
     *,
     logistica: dict[str, Any] | None = None,
+    pagamento: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     base = {
         "entrega_id": entrega.entrega_id,
@@ -280,6 +311,7 @@ def _entrega_out(
         "saiu_em": entrega.saiu_em,
         "entregue_em": entrega.entregue_em,
         "prova_entrega_ref": entrega.prova_entrega_ref,
+        "pagamento": pagamento,
     }
     base.update(
         logistica
@@ -305,9 +337,12 @@ def _detalhe_out(
     eventos: tuple[Any, ...],
     *,
     logistica: dict[str, Any] | None = None,
+    pagamento: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
-        "entrega": _entrega_out(entrega, logistica=logistica),
+        "entrega": _entrega_out(
+            entrega, logistica=logistica, pagamento=pagamento
+        ),
         "eventos": [
             {
                 "event_id": evento.event_id,
@@ -362,6 +397,9 @@ def build_entrega_router(
                         _entrega_out(
                             entrega,
                             logistica=_contexto_logistico(session, entrega),
+                            pagamento=_pagamento_entrega_out(
+                                session, contexto, entrega
+                            ),
                         )
                         for entrega in entregas
                     ]
@@ -414,6 +452,9 @@ def build_entrega_router(
                     entrega,
                     eventos,
                     logistica=_contexto_logistico(session, entrega),
+                    pagamento=_pagamento_entrega_out(
+                        session, contexto, entrega
+                    ),
                 )
         except Exception as exc:  # noqa: BLE001 - boundary HTTP fail-closed
             return _erro_http(exc)

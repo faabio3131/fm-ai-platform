@@ -197,7 +197,8 @@ def test_dinheiro_com_troco_vira_observacao_do_pedido_canonico():
     comando = capturado["comando"]
     pedido = comando.pedido
     assert comando.metodo_pagamento is MetodoPagamento.DINHEIRO
-    assert comando.recebimento_posterior is False
+    # D4: dinheiro na entrega/retirada é recebimento posterior.
+    assert comando.recebimento_posterior is True
     assert len(pedido.observacoes) == 1
     assert "Troco solicitado para R$ 100.00" in pedido.observacoes[0].texto
     assert "estimativa R$ 50.00" in pedido.observacoes[0].texto

@@ -8,6 +8,14 @@ export interface ItemCardapioPublico {
   versao: number;
 }
 
+export interface OpcoesPagamentoCardapio {
+  pix_agora_disponivel: boolean;
+  cartao_agora_disponivel: boolean;
+  pagador_exigido_pix: boolean;
+  pagador_exigido_cartao: boolean;
+  na_entrega: string[];
+}
+
 export interface CardapioPublico {
   public_id: string;
   slug: string;
@@ -15,6 +23,23 @@ export interface CardapioPublico {
   unidade: string;
   tipo_unidade: string;
   itens: ItemCardapioPublico[];
+  pagamento?: OpcoesPagamentoCardapio;
+}
+
+export interface CobrancaPublica {
+  provedor: string;
+  status_provedor: string;
+  pix_copia_cola: string | null;
+  qr_code_url: string | null;
+  qr_code_base64: string | null;
+  pagamento_url: string | null;
+  expira_em: string | null;
+}
+
+export interface PagadorCheckout {
+  nome: string;
+  email: string;
+  documento: string;
 }
 
 export interface PublicacaoCardapio {
@@ -32,6 +57,23 @@ export interface ResultadoCheckoutPublico {
   total: string;
   pagamento_id: string | null;
   pagamento_status: string | null;
+  metodo_pagamento?: string | null;
+  momento_pagamento?: string | null;
+  cobranca?: CobrancaPublica | null;
+  cobranca_erro?: string | null;
+}
+
+export interface StatusPedidoPublico {
+  pedido_id: string;
+  status: string;
+  total: string;
+  pagamento_id: string | null;
+  pagamento_status: string | null;
+  metodo_pagamento: string | null;
+  momento_pagamento: string | null;
+  forma_rotulo: string | null;
+  troco_para: string | null;
+  status_cobranca: string | null;
 }
 
 async function lerErro(response: Response, fallback: string): Promise<never> {
@@ -61,6 +103,9 @@ export async function finalizarCheckoutPublico(
     itens: { produto_id: string; quantidade: number }[];
     metodo_pagamento: string;
     idempotency_key: string;
+    momento_pagamento?: string;
+    troco_para?: string;
+    pagador?: PagadorCheckout;
   },
 ): Promise<ResultadoCheckoutPublico> {
   const response = await fetch(`${API_BASE_URL}/v1/publico/cardapio/${encodeURIComponent(publicId)}/checkout`, {
@@ -95,4 +140,39 @@ export async function salvarPublicacaoCardapio(
   });
   if (!response.ok) return lerErro(response, "Não foi possível atualizar a publicação do cardápio.");
   return await response.json() as PublicacaoCardapio;
+}
+
+export async function consultarStatusPedidoPublico(
+  publicId: string,
+  pedidoId: string,
+): Promise<StatusPedidoPublico> {
+  const response = await fetch(
+    `${API_BASE_URL}/v1/publico/cardapio/${encodeURIComponent(publicId)}/pedidos/${encodeURIComponent(pedidoId)}`,
+    { method: "GET", cache: "no-store", headers: { Accept: "application/json" } },
+  );
+  if (!response.ok) return lerErro(response, "Não foi possível consultar o pedido.");
+  return await response.json() as StatusPedidoPublico;
+}
+
+export async function trocarFormaPedidoPublico(
+  publicId: string,
+  pedidoId: string,
+  payload: {
+    metodo_pagamento: string;
+    momento_pagamento: string;
+    idempotency_key: string;
+    troco_para?: string;
+    pagador?: PagadorCheckout;
+  },
+): Promise<ResultadoCheckoutPublico> {
+  const response = await fetch(
+    `${API_BASE_URL}/v1/publico/cardapio/${encodeURIComponent(publicId)}/pedidos/${encodeURIComponent(pedidoId)}/pagamento`,
+    {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+  if (!response.ok) return lerErro(response, "Não foi possível trocar a forma de pagamento.");
+  return await response.json() as ResultadoCheckoutPublico;
 }
