@@ -671,5 +671,6 @@ Nenhum cliente real, trial, assinatura, billing real, usuário de homologação,
 - Entrega pede CEP + número; Maps da plataforma só sugere candidato único exato/completo/ROOFTOP; cotação somente após confirmação explícita do cliente.
 - Parcial/ambíguo/divergente/indisponível: fail-closed, sem cotar, pedindo só o dado faltante. Consulta postal envia só o CEP e a rua é ajuda, nunca prova.
 - Cotação vinculada ao `place_id` confirmado; outro imóvel na segunda consulta exige novo aceite sem calcular rota. Citação da proposta anterior não confirma correção; ids Evolution normalizados (`evo:`) no envio e na citação, em texto e áudio.
-- Gate offline (dados fictícios): 187 testes da atendente/Evolution + 14 fitness comercial verdes; Ruff limpo nos arquivos alterados.
+- Retorno tardio (sucesso/erro) da proposta antiga não restaura endereço corrigido: registro condicional à origem vigente (conversa/entrada/proposta/versão, CAS na mesma operação); estado avançado só audita.
+- Gate offline (dados fictícios): 195 testes da atendente/Evolution + 14 fitness comercial verdes; Ruff limpo nos arquivos alterados.
 - Pendência: prova real controlada autorizada pós-merge/deploy em número dedicado/tenant autorizado. Não declarar homologado antes disso.

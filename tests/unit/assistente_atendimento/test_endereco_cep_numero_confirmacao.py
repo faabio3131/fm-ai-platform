@@ -658,3 +658,233 @@ def test_evolution_citacao_proposta_atual_e_antiga_texto_e_audio(
         assert resultado.estado == (
             EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA.value
         )
+
+
+@pytest.mark.parametrize("retorno_a", ["sucesso", "erro"])
+@pytest.mark.parametrize("tipo", ["text", "audio"])
+@pytest.mark.parametrize("citada", ["atual", "antiga"])
+def test_evolution_retorno_tardio_a_nao_restaura_proposta_corrigida_b(
+    monkeypatch, tmp_path, retorno_a, tipo, citada
+):
+    """Envio A pendente + correção B salva: retorno de A não regride estado."""
+    import base64
+    import json
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from cryptography.fernet import Fernet
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from core.integracoes.evolution import (
+        ConfiguracaoEvolution,
+        EvolutionAdapter,
+        nome_instancia_evolution,
+    )
+    from core.integracoes.provedores import RespostaProvedor
+    from core.seguranca.contexto import ContextoExecucao as _Ctx
+    from infra.assistente_atendimento.canal_estado_sqlalchemy import (
+        EncryptedSQLAlchemyChannelStateStore,
+    )
+    from migrations.runner import run_migrations
+
+    monkeypatch.setenv(
+        "FM_AI_SECRET_MASTER_KEY", Fernet.generate_key().decode("ascii")
+    )
+    engine = create_engine(
+        f"sqlite+pysqlite:///{tmp_path}/canal-ficticio.db", future=True
+    )
+    run_migrations(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    instancia = nome_instancia_evolution(TENANT, UNIDADE)
+    envio_a_iniciado = threading.Event()
+    liberar_a = threading.Event()
+    saidas = {
+        "pergunta": "saida-inicial",
+        "Palmeiras": "proposta-a",
+        "Ipês": "proposta-b",
+    }
+
+    class HTTPFakeBloqueante:
+        def request(self, **kwargs):
+            url = kwargs["url"]
+            if "connectionState" in url:
+                return RespostaProvedor(
+                    status_code=200,
+                    payload={
+                        "instance": {
+                            "instanceName": instancia,
+                            "state": "open",
+                        }
+                    },
+                )
+            if "sendText" in url:
+                texto = kwargs["json_body"]["text"]
+                if "Palmeiras" in texto:
+                    envio_a_iniciado.set()
+                    assert liberar_a.wait(timeout=10)
+                    if retorno_a == "erro":
+                        return RespostaProvedor(status_code=500, payload={})
+                    return RespostaProvedor(
+                        status_code=200,
+                        payload={"key": {"id": "proposta-a"}},
+                    )
+                saida = next(
+                    valor
+                    for trecho, valor in saidas.items()
+                    if trecho in texto
+                ) if any(trecho in texto for trecho in saidas) else "saida-final"
+                return RespostaProvedor(
+                    status_code=200, payload={"key": {"id": saida}}
+                )
+            if "getBase64FromMediaMessage" in url:
+                return RespostaProvedor(
+                    status_code=200,
+                    payload={
+                        "base64": base64.b64encode(b"audio-ficticio").decode(),
+                        "mimetype": "audio/ogg",
+                    },
+                )
+            raise AssertionError(url)
+
+    adapter = EvolutionAdapter(
+        configuracao=ConfiguracaoEvolution(
+            base_url="https://evolution.internal.example",
+            api_key="chave-ficticia",
+            webhook_token="w" * 32,
+            instance_name=instancia,
+        ),
+        http=HTTPFakeBloqueante(),
+    )
+    imovel_a = _sugestao()
+    imovel_b = _sugestao(
+        numero="124",
+        logradouro="Rua dos Ipês Fictícia",
+        place_id="place-ficticio-b",
+    )
+
+    class RuntimeEvolutionFake(RuntimeFake):
+        def interpretar_texto(self, **_kwargs):
+            base = _runtime()
+            return replace(
+                base,
+                contexto=replace(
+                    base.contexto,
+                    cliente=ClienteAtendimento(
+                        tipo=TipoClienteAtendimento.NOVO, cliente_ref=None
+                    ),
+                ),
+            )
+
+        def transcrever_audio(self, **_kwargs):
+            return "sim"
+
+    fake = RuntimeEvolutionFake(sugestoes=[imovel_a, imovel_b])
+    canal = RuntimeCanalWhatsAppV1(factory, runtime=fake, handoff=HandoffFake())
+
+    def entrada(msg_id, message):
+        body = json.dumps(
+            {
+                "instance": instancia,
+                "event": "messages.upsert",
+                "data": {
+                    "key": {
+                        "id": msg_id,
+                        "remoteJid": "5511999999999@s.whatsapp.net",
+                        "fromMe": False,
+                    },
+                    "message": message,
+                    "messageTimestamp": 1,
+                },
+            }
+        ).encode()
+        return adapter.extrair_mensagens_whatsapp(
+            payload_bruto=body, assinatura="w" * 32
+        )[0]
+
+    def processar(msg_id, message):
+        return canal.processar_mensagem(
+            tenant_id=TENANT,
+            unidade_id=UNIDADE,
+            mensagem=entrada(msg_id, message),
+            adapter=adapter,
+        )
+
+    processar("in-1", {"conversation": "quero uma pizza"})
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        futuro_a = executor.submit(
+            processar, "in-2", {"conversation": "99999-000 número 123"}
+        )
+        assert envio_a_iniciado.wait(timeout=10)
+        proposta_b = processar("in-3", {"conversation": "na verdade é 124"})
+        assert proposta_b.outbound_id == "evo:proposta-b"
+        assert fake.cotacoes == []
+        liberar_a.set()
+        resultado_a = futuro_a.result(timeout=10)
+    if retorno_a == "sucesso":
+        assert resultado_a.outbound_id == "evo:proposta-a"
+    else:
+        assert resultado_a.outbound_id is None
+
+    # B continua vigente, vinculada à própria mensagem, sem pendência de A.
+    db = factory()
+    try:
+        contexto = _Ctx(
+            tenant_id=TENANT,
+            unidade_id=UNIDADE,
+            usuario_id="agente-ficticio",
+            papeis=frozenset(),
+            permissoes=frozenset(),
+            correlation_id="corr-ficticia",
+            solicitado_em=datetime.now(timezone.utc),
+            origem="teste.ficticio",
+            unidades_permitidas=frozenset({UNIDADE}),
+        )
+        persistido = EncryptedSQLAlchemyChannelStateStore(db).obter(
+            contexto=contexto,
+            canal="whatsapp",
+            recipient="5511999999999",
+        )
+    finally:
+        db.close()
+    assert persistido is not None
+    assert persistido.ultimo_inbound_id == "evo:in-3"
+    assert persistido.ultimo_outbound_id == "evo:proposta-b"
+    sugerido = persistido.state["resultado"]["carrinho"]["endereco_sugerido"]
+    assert sugerido["place_id"] == "place-ficticio-b"
+    assert sugerido["mensagem_proposta_id"] == "evo:proposta-b"
+    auditoria = dict(persistido.state["resultado"]["auditoria"])
+    assert auditoria.get("envio_pendente") != "1"
+    assert fake.cotacoes == []
+
+    stanza, rotulo = (
+        ("proposta-b", imovel_b.rotulo_confirmacao)
+        if citada == "atual"
+        else ("proposta-a", imovel_a.rotulo_confirmacao)
+    )
+    citacao = {
+        "stanzaId": stanza,
+        "quotedMessage": {"conversation": f"Encontrei: {rotulo}"},
+    }
+    message = (
+        {"extendedTextMessage": {"text": "sim", "contextInfo": citacao}}
+        if tipo == "text"
+        else {
+            "audioMessage": {
+                "mimetype": "audio/ogg; codecs=opus",
+                "contextInfo": citacao,
+            }
+        }
+    )
+    resultado = processar("in-4", message)
+    if citada == "atual":
+        assert len(fake.cotacoes) == 1
+        assert fake.cotacoes[0][2] == "place-ficticio-b"
+        assert resultado.estado == (
+            EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO.value
+        )
+    else:
+        assert fake.cotacoes == []
+        assert resultado.estado == (
+            EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA.value
+        )

@@ -1127,6 +1127,64 @@ def _tem_dado_util(dados: dict[str, object]) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class _OrigemEnvioResposta:
+    """Identidade do estado que originou uma resposta ao provedor.
+
+    O retorno (sucesso ou erro) pode chegar depois de o cliente já ter
+    corrigido o pedido e um estado mais novo ter sido salvo. Só grava no
+    estado da conversa se esta origem ainda for a vigente.
+    """
+
+    conversa_id: str
+    mensagem_entrada_id: str
+    versao_estado: int
+    proposta: tuple[str, ...] | None
+    ultimo_outbound_id: str | None
+
+
+def _identidade_proposta_runtime(
+    runtime: ResultadoRuntimeAssistente,
+) -> tuple[str, ...] | None:
+    carrinho = runtime.resultado.carrinho
+    if carrinho is None or carrinho.endereco_sugerido is None:
+        return None
+    sugestao = carrinho.endereco_sugerido
+    return (
+        sugestao.conversa_id,
+        sugestao.place_id,
+        sugestao.versao,
+        sugestao.carrinho_fingerprint,
+        sugestao.mensagem_proposta_id,
+    )
+
+
+def _identidade_proposta_persistida(
+    state: dict[str, object] | None,
+) -> tuple[str, ...] | None:
+    if not isinstance(state, dict):
+        return None
+    resultado = state.get("resultado")
+    if not isinstance(resultado, dict):
+        return None
+    carrinho = resultado.get("carrinho")
+    if not isinstance(carrinho, dict):
+        return None
+    sugestao = carrinho.get("endereco_sugerido")
+    if not isinstance(sugestao, dict):
+        return None
+    return tuple(
+        str(sugestao.get(campo) or "")
+        for campo in (
+            "conversa_id",
+            "place_id",
+            "versao",
+            "carrinho_fingerprint",
+            "mensagem_proposta_id",
+        )
+    )
+
+
 class RuntimeCanalWhatsAppV1:
     def __init__(
         self,
@@ -3039,6 +3097,145 @@ class RuntimeCanalWhatsAppV1:
             )
         )
 
+    def _registrar_retorno_envio(
+        self,
+        *,
+        contexto: ContextoExecucao,
+        mensagem: MensagemWhatsAppEntrada,
+        provedor: str,
+        runtime_atual: ResultadoRuntimeAssistente,
+        origem: _OrigemEnvioResposta,
+        outbound_id: str | None,
+        falha: bool,
+    ) -> bool:
+        """Registra retorno do provedor sem regredir estado mais novo.
+
+        Verificação (conversa, mensagem de entrada, proposta e versão) e
+        gravação acontecem na mesma transação, com CAS pela versão de
+        origem no UPDATE. Se o estado avançou, só a auditoria registra o
+        retorno tardio: carrinho, proposta e metadados da resposta mais
+        recente ficam intactos, e erro tardio não marca reenvio pendente.
+        """
+        if falha:
+            falhas = _tentativas(runtime_atual, "falhas_envio") + 1
+            runtime_gravar = ResultadoRuntimeAssistente(
+                contexto=runtime_atual.contexto,
+                resultado=replace(
+                    runtime_atual.resultado,
+                    auditoria=(
+                        *(
+                            (k, v)
+                            for k, v in runtime_atual.resultado.auditoria
+                            if k not in {"envio_pendente", "falhas_envio"}
+                        ),
+                        ("envio_pendente", "1"),
+                        ("falhas_envio", str(falhas)),
+                    ),
+                ),
+            )
+            resultado_vigente = "falha_envio_reenvio_pendente"
+            resultado_avancado = "falha_envio_estado_avancado"
+        else:
+            runtime_gravar = runtime_atual
+            carrinho_atual = runtime_atual.resultado.carrinho
+            if (
+                runtime_atual.resultado.estado
+                is EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
+                and carrinho_atual is not None
+                and carrinho_atual.endereco_sugerido is not None
+                and carrinho_atual.endereco_sugerido.mensagem_proposta_id
+                != outbound_id
+            ):
+                # Vincula proposta à mensagem enviada: citação antiga
+                # não confirma proposta corrigida posterior.
+                runtime_gravar = ResultadoRuntimeAssistente(
+                    contexto=runtime_atual.contexto,
+                    resultado=replace(
+                        runtime_atual.resultado,
+                        carrinho=replace(
+                            carrinho_atual,
+                            endereco_sugerido=replace(
+                                carrinho_atual.endereco_sugerido,
+                                mensagem_proposta_id=outbound_id or "",
+                            ),
+                        ),
+                    ),
+                )
+            resultado_vigente = "resposta_enviada"
+            resultado_avancado = "resposta_enviada_estado_avancado"
+
+        db = self._session_factory()
+        uow = UnitOfWorkV1.adotar_session(db)
+        try:
+            store = EncryptedSQLAlchemyChannelStateStore(db)
+            atual = store.obter(
+                contexto=contexto,
+                canal="whatsapp",
+                recipient=mensagem.remetente,
+            )
+            vigente = (
+                atual is not None
+                and atual.conversa_id == origem.conversa_id
+                and atual.versao == origem.versao_estado
+                and atual.ultimo_inbound_id == origem.mensagem_entrada_id
+                and _identidade_proposta_persistida(atual.state)
+                == origem.proposta
+            )
+            if vigente and atual is not None:
+                store.salvar(
+                    contexto=contexto,
+                    canal="whatsapp",
+                    recipient=mensagem.remetente,
+                    conversa_id=atual.conversa_id,
+                    estado=runtime_atual.resultado.estado.value,
+                    state=_serializar_runtime(runtime_gravar),
+                    pedido_id=atual.pedido_id,
+                    pagamento_id=atual.pagamento_id,
+                    entrega_id=atual.entrega_id,
+                    ultimo_inbound_id=atual.ultimo_inbound_id,
+                    ultimo_outbound_id=(
+                        origem.ultimo_outbound_id if falha else outbound_id
+                    ),
+                    ultimo_status_hash=atual.ultimo_status_hash,
+                    versao_esperada=origem.versao_estado,
+                )
+            self._auditar(
+                session=db,
+                contexto=contexto,
+                mensagem_id=mensagem.mensagem_id,
+                resultado=resultado_vigente if vigente else resultado_avancado,
+                estado=runtime_atual.resultado.estado.value,
+                provedor=provedor,
+            )
+            uow.commit()
+            return vigente
+        except RuntimeError as exc:
+            uow.rollback()
+            if str(exc) != "estado_canal_concorrente":
+                raise
+        finally:
+            db.close()
+        # CAS perdeu para uma gravação simultânea: estado avançou entre a
+        # verificação e o UPDATE. Registra só na auditoria.
+        db = self._session_factory()
+        uow = UnitOfWorkV1.adotar_session(db)
+        try:
+            self._auditar(
+                session=db,
+                contexto=contexto,
+                mensagem_id=mensagem.mensagem_id,
+                resultado=resultado_avancado,
+                estado=runtime_atual.resultado.estado.value,
+                provedor=provedor,
+            )
+            uow.commit()
+        except Exception:
+            uow.rollback()
+            raise
+        finally:
+            db.close()
+        return False
+
     def processar_mensagem(
         self,
         *,
@@ -3340,6 +3537,7 @@ class RuntimeCanalWhatsAppV1:
             )
 
         checkout = runtime_atual.resultado.checkout
+        origem_envio: _OrigemEnvioResposta | None = None
         db = self._session_factory()
         uow = UnitOfWorkV1.adotar_session(db)
         try:
@@ -3373,6 +3571,13 @@ class RuntimeCanalWhatsAppV1:
                 versao_esperada=(
                     estado_anterior.versao if estado_anterior is not None else 0
                 ),
+            )
+            origem_envio = _OrigemEnvioResposta(
+                conversa_id=conversa_id,
+                mensagem_entrada_id=mensagem.mensagem_id,
+                versao_estado=salvo.versao,
+                proposta=_identidade_proposta_runtime(runtime_atual),
+                ultimo_outbound_id=salvo.ultimo_outbound_id,
             )
             envelope = self._envelope(
                 contexto=contexto,
@@ -3450,61 +3655,16 @@ class RuntimeCanalWhatsAppV1:
                 mensagem.mensagem_id,
                 runtime_atual.resultado.estado.value,
             )
-            falhas = _tentativas(runtime_atual, "falhas_envio") + 1
-            pendente_runtime = ResultadoRuntimeAssistente(
-                contexto=runtime_atual.contexto,
-                resultado=replace(
-                    runtime_atual.resultado,
-                    auditoria=(
-                        *(
-                            (k, v)
-                            for k, v in runtime_atual.resultado.auditoria
-                            if k not in {"envio_pendente", "falhas_envio"}
-                        ),
-                        ("envio_pendente", "1"),
-                        ("falhas_envio", str(falhas)),
-                    ),
-                ),
+            assert origem_envio is not None
+            self._registrar_retorno_envio(
+                contexto=contexto,
+                mensagem=mensagem,
+                provedor=adapter.provedor,
+                runtime_atual=runtime_atual,
+                origem=origem_envio,
+                outbound_id=None,
+                falha=True,
             )
-            db = self._session_factory()
-            uow = UnitOfWorkV1.adotar_session(db)
-            try:
-                store = EncryptedSQLAlchemyChannelStateStore(db)
-                atual = store.obter(
-                    contexto=contexto,
-                    canal="whatsapp",
-                    recipient=mensagem.remetente,
-                )
-                if atual is not None:
-                    store.salvar(
-                        contexto=contexto,
-                        canal="whatsapp",
-                        recipient=mensagem.remetente,
-                        conversa_id=atual.conversa_id,
-                        estado=runtime_atual.resultado.estado.value,
-                        state=_serializar_runtime(pendente_runtime),
-                        pedido_id=atual.pedido_id,
-                        pagamento_id=atual.pagamento_id,
-                        entrega_id=atual.entrega_id,
-                        ultimo_inbound_id=atual.ultimo_inbound_id,
-                        ultimo_outbound_id=atual.ultimo_outbound_id,
-                        ultimo_status_hash=atual.ultimo_status_hash,
-                        versao_esperada=atual.versao,
-                    )
-                self._auditar(
-                    session=db,
-                    contexto=contexto,
-                    mensagem_id=mensagem.mensagem_id,
-                    resultado="falha_envio_reenvio_pendente",
-                    estado=runtime_atual.resultado.estado.value,
-                    provedor=adapter.provedor,
-                )
-                uow.commit()
-            except Exception:
-                uow.rollback()
-                raise
-            finally:
-                db.close()
             return ResultadoMensagemCanal(
                 mensagem_id=mensagem.mensagem_id,
                 duplicada=False,
@@ -3515,75 +3675,16 @@ class RuntimeCanalWhatsAppV1:
                 ),
             )
 
-        db = self._session_factory()
-        uow = UnitOfWorkV1.adotar_session(db)
-        try:
-            store = EncryptedSQLAlchemyChannelStateStore(db)
-            store.registrar_outbound(
-                contexto=contexto,
-                canal="whatsapp",
-                recipient=mensagem.remetente,
-                outbound_id=outbound_id,
-            )
-            carrinho_atual = runtime_atual.resultado.carrinho
-            if (
-                runtime_atual.resultado.estado
-                is EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
-                and carrinho_atual is not None
-                and carrinho_atual.endereco_sugerido is not None
-                and carrinho_atual.endereco_sugerido.mensagem_proposta_id
-                != outbound_id
-            ):
-                # Vincula proposta à mensagem enviada: citação antiga
-                # não confirma proposta corrigida posterior.
-                carimbado = ResultadoRuntimeAssistente(
-                    contexto=runtime_atual.contexto,
-                    resultado=replace(
-                        runtime_atual.resultado,
-                        carrinho=replace(
-                            carrinho_atual,
-                            endereco_sugerido=replace(
-                                carrinho_atual.endereco_sugerido,
-                                mensagem_proposta_id=outbound_id,
-                            ),
-                        ),
-                    ),
-                )
-                atual = store.obter(
-                    contexto=contexto,
-                    canal="whatsapp",
-                    recipient=mensagem.remetente,
-                )
-                if atual is not None:
-                    store.salvar(
-                        contexto=contexto,
-                        canal="whatsapp",
-                        recipient=mensagem.remetente,
-                        conversa_id=atual.conversa_id,
-                        estado=runtime_atual.resultado.estado.value,
-                        state=_serializar_runtime(carimbado),
-                        pedido_id=atual.pedido_id,
-                        pagamento_id=atual.pagamento_id,
-                        entrega_id=atual.entrega_id,
-                        ultimo_inbound_id=atual.ultimo_inbound_id,
-                        ultimo_outbound_id=outbound_id,
-                        ultimo_status_hash=atual.ultimo_status_hash,
-                        versao_esperada=atual.versao,
-                    )
-            self._auditar(
-                session=db,
-                contexto=contexto,
-                mensagem_id=mensagem.mensagem_id,
-                resultado="resposta_enviada",
-                estado=runtime_atual.resultado.estado.value,
-                provedor=adapter.provedor,
-            )
-            uow.commit()
-        except Exception:
-            uow.rollback()
-            raise
-        finally:
-            db.close()
+        assert origem_envio is not None
+        self._registrar_retorno_envio(
+            contexto=contexto,
+            mensagem=mensagem,
+            provedor=adapter.provedor,
+            runtime_atual=runtime_atual,
+            origem=origem_envio,
+            outbound_id=outbound_id,
+            falha=False,
+        )
         return ResultadoMensagemCanal(
             mensagem_id=mensagem.mensagem_id,
             duplicada=False,
