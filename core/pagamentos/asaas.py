@@ -306,6 +306,23 @@ class AdapterAsaas:
             self._dinheiro(payment.get("value")), str(payment.get("status", "")).upper(),
         )
 
+    def cancelar_cobranca(self, *, id_externo: str) -> bool:
+        """DELETE /payments/{id}: remove cobrança ainda não paga.
+
+        Usado na troca de forma para a cobrança antiga deixar de ser
+        pagável no gateway. Cobrança já paga não é removível por aqui
+        (o Asaas recusa) — nesse caso quem chama trata como liquidação
+        tardia, com alerta e estorno orientado.
+        """
+        if not re.fullmatch(r"pay_[A-Za-z0-9]+", id_externo):
+            raise ErroAsaas("asaas_cobranca_id_invalido")
+        resposta = self._request("DELETE", f"/payments/{id_externo}")
+        if resposta.get("deleted") is True or str(
+            resposta.get("status", "")
+        ).upper() in {"DELETED", "CANCELLED", "CANCELED"}:
+            return True
+        raise ErroAsaas("asaas_cancelamento_nao_confirmado")
+
     def solicitar_estorno(self, *, id_externo: str, valor: Dinheiro | None = None) -> str:
         if not re.fullmatch(r"pay_[A-Za-z0-9]+", id_externo):
             raise ErroAsaas("asaas_cobranca_id_invalido")

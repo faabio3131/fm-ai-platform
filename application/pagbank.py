@@ -23,6 +23,7 @@ from core.dominio.ids import (
     UnidadeId,
 )
 from core.eventos.modelos import EnvelopeMensagem
+from core.pagamentos.erros import LiquidacaoTardiaPagamento
 from core.pagamentos.modelos import (
     MetodoPagamento,
     Pagamento,
@@ -31,7 +32,7 @@ from core.pagamentos.modelos import (
     TransacaoPagamento,
 )
 from core.pagamentos.pagbank import AdapterPagBank, ClientePagBank
-from core.pagamentos.servicos import processar_webhook
+from core.pagamentos.servicos import processar_webhook, registrar_divergencia_pagamento
 from core.seguranca.auditoria import EventoAuditoria, sanitizar_metadata
 from core.seguranca.contexto import ContextoExecucao
 from infra.transacoes.uow import RecursosTransacionaisV1, UnitOfWorkV1
@@ -206,13 +207,35 @@ def processar_webhook_pagbank_em_transacao(
         correlation_id=vinculo.correlation_id,
         solicitado_em=webhook.timestamp,
     )
-    resultado = processar_webhook(
-        contexto=contexto,
-        repositorio=recursos.pagamentos,
-        pagamento_id=vinculo.pagamento_id,
-        webhook=webhook,
-        expected_version=pagamento.versao,
-    )
+    try:
+        resultado = processar_webhook(
+            contexto=contexto,
+            repositorio=recursos.pagamentos,
+            pagamento_id=vinculo.pagamento_id,
+            webhook=webhook,
+            expected_version=pagamento.versao,
+        )
+    except LiquidacaoTardiaPagamento:
+        # Cobrança substituída liquidou tarde: alerta auditável para
+        # conferir/estornar; pedido não é confirmado por este valor.
+        alerta = registrar_divergencia_pagamento(
+            contexto=contexto,
+            repositorio=recursos.pagamentos,
+            pagamento_id=vinculo.pagamento_id,
+            valor_informado=webhook.valor,
+            motivo="liquidacao_tardia_cobranca_substituida:pagbank",
+            idempotency_key=(
+                f"divergencia:pagbank:{vinculo.pagamento_id}:"
+                "liquidacao_tardia_cobranca_substituida:pagbank"
+            ),
+            timestamp=webhook.timestamp,
+            referencia_externa=webhook.id_externo,
+        )
+        if not alerta.idempotente:
+            recursos.registrar_efeitos(
+                eventos=alerta.eventos, auditorias=alerta.auditorias
+            )
+        return None
     if resultado is not None and not resultado.idempotente:
         recursos.registrar_efeitos(
             eventos=resultado.eventos, auditorias=resultado.auditorias
@@ -267,9 +290,8 @@ def processar_webhook_pagbank(
             assinatura=assinatura,
         )
 
-        if resultado is None:
-            return None
-
+        # Commit também no None: liquidação tardia grava alerta na
+        # transação e ele não pode se perder com o ack do webhook.
         uow.commit()
 
         return resultado

@@ -27,6 +27,7 @@ from core.seguranca.permissoes import Papel, Permissao
 from .adapters import WebhookNormalizado
 from .erros import (
     FonteFinanceiraNaoConfiavel,
+    LiquidacaoTardiaPagamento,
     OperacaoPagamentoNaoAutorizada,
     RecursoPagamentoIndisponivel,
     ValorPagamentoInvalido,
@@ -323,6 +324,18 @@ def _confirmar_pagamento_validado(
 
                 raise ConflitoIdempotenciaPagamento("conflito_idempotencia")
             return ResultadoPagamento(pagamento, repetida, None, (), (), True)
+        # D4/P1: cobrança substituída na troca de forma (ou estornada
+        # integral) pode liquidar tarde no gateway, mas nunca confirma
+        # o pedido de novo — nem libera cozinha uma segunda vez. Quem
+        # chama registra o alerta de liquidação tardia para a loja
+        # conferir e estornar no gateway; a obrigação vigente é outra.
+        if pagamento.status in {
+            PagamentoStatus.CANCELADO,
+            PagamentoStatus.ESTORNADO,
+        }:
+            raise LiquidacaoTardiaPagamento(
+                "liquidacao_tardia_cobranca_substituida"
+            )
         if pagamento.versao != expected_version:
             from .erros import ConcorrenciaPagamento
 
@@ -740,6 +753,21 @@ def registrar_divergencia_pagamento(
                 ),
                 ("valor_previsto", str(pagamento.valor_previsto.valor)),
                 ("motivo", motivo),
+                # Liquidação tardia de cobrança substituída: a Central
+                # alerta pela divergência e a ação é conferir/estornar
+                # no gateway, nunca cobrar o cliente de novo sem antes
+                # resolver este valor.
+                *(
+                    (
+                        ("liquidacao_tardia", "1"),
+                        (
+                            "acao_requerida",
+                            "conferir_e_estornar_no_gateway",
+                        ),
+                    )
+                    if motivo.startswith("liquidacao_tardia")
+                    else ()
+                ),
             ),
             "valor_divergente",
         )

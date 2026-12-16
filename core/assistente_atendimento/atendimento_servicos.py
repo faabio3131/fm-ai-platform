@@ -1729,6 +1729,13 @@ class ServicoAssistenteAtendimento:
                 "nova cobrança ou prefere pagar na entrega/retirada? "
                 "Responda tentar de novo ou na entrega."
             ),
+            "liquidacao_tardia": (
+                "Identifiquei um pagamento da cobrança anterior, que já "
+                "tinha sido trocada, então não confirmei automaticamente "
+                "e avisei a loja para conferir e, se for o caso, "
+                "estornar. Não pague de novo por enquanto; seu pedido "
+                "está guardado e a equipe te chama por aqui."
+            ),
             "divergente": (
                 "Recebi um pagamento com valor diferente do pedido, então "
                 "não confirmei automaticamente e avisei a loja para "

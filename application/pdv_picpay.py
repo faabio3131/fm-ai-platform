@@ -15,8 +15,10 @@ from application.finalizacao_pagamento import finalizar_pagamento_liquidado_em_t
 from application.pagamento_divergencia import (
     eh_divergencia_valor,
     registrar_divergencia_em_transacao,
+    registrar_liquidacao_tardia_em_transacao,
 )
 from core.dominio.dinheiro import Dinheiro
+from core.pagamentos.erros import LiquidacaoTardiaPagamento
 from core.pagamentos.modelos import (
     MetodoPagamento,
     StatusTransacao,
@@ -233,6 +235,27 @@ def verificar_pix_picpay_pdv(
                 uow=uow, contexto=contexto,
                 pagamento_id=pagamento_id, adapter=adapter,
             )
+        except LiquidacaoTardiaPagamento:
+            uow.rollback()
+            registrar_liquidacao_tardia_em_transacao(
+                uow=uow,
+                tenant_id=contexto.tenant_id,
+                unidade_id=contexto.unidade_id,
+                pagamento_id=pagamento_id,
+                provedor="picpay",
+                correlation_id=contexto.correlation_id,
+            )
+            payment = _pagamento(uow, contexto, pagamento_id)
+            link = _vinculo(uow, contexto, pagamento_id)
+            return ResultadoPicPay(
+                pagamento_id=payment.id,
+                order_id=link.id_externo if link else "",
+                status_provedor="liquidacao_tardia",
+                status_pagamento=payment.status.value,
+                pix_copia_cola=None,
+                qr_code_base64=None,
+                idempotente=True,
+            )
         except ErroPicPay as exc:
             if not eh_divergencia_valor(exc):
                 raise
@@ -301,6 +324,18 @@ def receber_webhook_picpay(
                 uow=uow, contexto=trusted_ctx,
                 pagamento_id=binding.pagamento_id, adapter=adapter,
             )
+        except LiquidacaoTardiaPagamento:
+            uow.rollback()
+            registrar_liquidacao_tardia_em_transacao(
+                uow=uow,
+                tenant_id=binding.tenant_id,
+                unidade_id=binding.unidade_id,
+                pagamento_id=binding.pagamento_id,
+                provedor="picpay",
+                referencia_externa=binding.id_externo,
+                correlation_id=binding.correlation_id,
+            )
+            return True
         except ErroPicPay as exc:
             if not eh_divergencia_valor(exc):
                 raise

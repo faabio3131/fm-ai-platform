@@ -164,14 +164,15 @@ def verificar_pix_pagbank_pdv(
             tenant_id=contexto.tenant_id,
             unidade_id=contexto.unidade_id,
         )
-        resultado = reconciliar_order_pagbank_em_transacao(
+        reconciliar_order_pagbank_em_transacao(
             recursos=uow.recursos,
             adapter=adapter,
             order_id=order_id,
             timestamp=datetime.now(timezone.utc),
         )
-        if resultado is not None:
-            uow.commit()
+        # Commit também sem confirmação: alerta de liquidação tardia
+        # gravado na reconciliação precisa persistir.
+        uow.commit()
         atualizado = _pagamento_pix(uow, contexto, pagamento_id)
         return {
             "pagamento_id": pagamento_id,
