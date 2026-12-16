@@ -370,7 +370,40 @@ def test_pagamento_por_numero_e_invalido_handoff():
     runtime = _runtime_canal(EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO)
 
     class FakePagamento(RuntimeFake):
-        def definir_pagamento(self, *, runtime_anterior, metodo, valor_para_troco):
+        def opcoes_pagamento(self, runtime_anterior):
+            from core.assistente_atendimento.atendimento_modelos import (
+                OpcoesPagamentoAtendimento,
+            )
+
+            return OpcoesPagamentoAtendimento()
+
+        def escolher_opcao_pagamento(
+            self, *, runtime_anterior, opcao, valor_para_troco=None
+        ):
+            return ResultadoRuntimeAssistente(
+                contexto=runtime_anterior.contexto,
+                resultado=_srv().escolher_opcao_pagamento(
+                    resultado=ResultadoAtendimento(
+                        estado=EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO,
+                        mensagem="",
+                        carrinho=CarrinhoAtendimento(
+                            tenant_id="tenant-a",
+                            unidade_id="unidade-a",
+                            conversa_id="conv-1",
+                            mensagem_id="m1",
+                            itens=runtime_anterior.resultado.carrinho.itens,
+                            fingerprint="fp",
+                            modalidade=ModalidadePedidoAtendimento.RETIRADA,
+                        ),
+                    ),
+                    opcao=opcao,
+                    valor_para_troco=valor_para_troco,
+                ),
+            )
+
+        def definir_pagamento(
+            self, *, runtime_anterior, metodo, valor_para_troco, momento=None
+        ):
             return ResultadoRuntimeAssistente(
                 contexto=runtime_anterior.contexto,
                 resultado=_srv().definir_pagamento(
@@ -389,6 +422,7 @@ def test_pagamento_por_numero_e_invalido_handoff():
                     ),
                     metodo=metodo,
                     valor_para_troco=valor_para_troco,
+                    momento=momento,
                 ),
             )
 
@@ -401,7 +435,7 @@ def test_pagamento_por_numero_e_invalido_handoff():
     repetido = canal._avancar(
         runtime=runtime, texto="9", recipient="5511", mensagem_id="m3"
     )
-    assert "1. Pix" in repetido.resultado.mensagem
+    assert "1. Pix agora" in repetido.resultado.mensagem  # D4
     final = canal._avancar(
         runtime=repetido, texto="9", recipient="5511", mensagem_id="m4"
     )

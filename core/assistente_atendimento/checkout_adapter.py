@@ -32,7 +32,9 @@ from core.seguranca.contexto import ContextoExecucao
 
 from .atendimento_modelos import (
     CarrinhoAtendimento,
+    CobrancaOnlineAtendimento,
     ModalidadePedidoAtendimento,
+    MomentoPagamentoAtendimento,
     ResultadoCheckoutAssistente,
 )
 from .erros import ErroAssistenteAtendimento
@@ -56,7 +58,14 @@ def _mapear_origem_canal(canal: str) -> tuple[OrigemPedido, CanalAtendimento]:
     )
 
 
-def _recebimento_posterior(metodo: MetodoPagamento) -> bool:
+def _recebimento_posterior(
+    metodo: MetodoPagamento,
+    momento: MomentoPagamentoAtendimento | None,
+) -> bool:
+    # D4: dinheiro/maquininha na entrega-retirada é recebimento posterior
+    # (KDS/entrega liberam após aceite; baixa manual no caixa/entrega).
+    if momento is MomentoPagamentoAtendimento.NA_ENTREGA:
+        return True
     return metodo in {
         MetodoPagamento.PAGAMENTO_NA_ENTREGA,
         MetodoPagamento.RECEBIMENTO_POSTERIOR,
@@ -72,10 +81,68 @@ class CheckoutAssistenteV1:
         session_factory: Callable[[], Session],
         executor: ExecutorCheckout | None = None,
         agora: Callable[[], datetime] | None = None,
+        gerar_cobranca: Callable[..., CobrancaOnlineAtendimento] | None = None,
+        resolver_provedor: Callable[..., str | None] | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._executor = executor
         self._agora = agora or (lambda: datetime.now(timezone.utc))
+        # Portas injetáveis (testes com gateway falso); produção usa o
+        # serviço compartilhado de cobrança online (mesma máquina do PDV).
+        self._gerar_cobranca = gerar_cobranca
+        self._resolver_provedor = resolver_provedor
+
+    def _provedor_online(
+        self, contexto: ContextoExecucao, metodo: MetodoPagamento
+    ) -> str | None:
+        if self._resolver_provedor is not None:
+            return self._resolver_provedor(
+                contexto=contexto, metodo=metodo
+            )
+        try:
+            from application.cobranca_online import resolver_opcoes_cobranca
+
+            session = self._session_factory()
+            try:
+                opcoes = resolver_opcoes_cobranca(
+                    session=session,
+                    tenant_id=contexto.tenant_id,
+                    unidade_id=contexto.unidade_id,
+                )
+            finally:
+                session.close()
+        except Exception:  # noqa: BLE001 - sem gateway confiável, não oferece
+            return None
+        return (
+            opcoes.pix_provedor
+            if metodo is MetodoPagamento.PIX
+            else opcoes.cartao_provedor
+        )
+
+    def _disparar_cobranca(
+        self,
+        *,
+        contexto: ContextoExecucao,
+        pagamento_id: str,
+        carrinho: CarrinhoAtendimento,
+    ) -> CobrancaOnlineAtendimento:
+        pagador = (
+            carrinho.pagamento.pagador if carrinho.pagamento else None
+        )
+        if self._gerar_cobranca is not None:
+            return self._gerar_cobranca(
+                contexto=contexto,
+                pagamento_id=pagamento_id,
+                pagador=pagador,
+            )
+        from application.cobranca_online import iniciar_cobranca_online
+
+        return iniciar_cobranca_online(
+            session_factory=self._session_factory,
+            contexto=contexto,
+            pagamento_id=pagamento_id,
+            pagador=pagador,
+        )
 
     def executar(
         self,
@@ -181,6 +248,27 @@ class CheckoutAssistenteV1:
                     criado_em=instante,
                 ),
             )
+        elif carrinho.pagamento is not None:
+            if carrinho.pagamento.online:
+                texto_obs = (
+                    f"{carrinho.pagamento.rotulo}: aguardando confirmação "
+                    "do pagamento; não liberar para a cozinha antes."
+                )
+            else:
+                texto_obs = (
+                    f"Pagamento na entrega/retirada: "
+                    f"{carrinho.pagamento.rotulo}. "
+                    "Baixa manual no caixa/entrega."
+                )
+            observacoes = (
+                ObservacaoPedido(
+                    id=_id_deterministico(f"{pedido_id}:observacao:pagamento"),
+                    tenant_id=tenant_id,
+                    unidade_id=unidade_id,
+                    texto=texto_obs,
+                    criado_em=instante,
+                ),
+            )
 
         pedido = Pedido.novo(
             id=PedidoId(pedido_id),
@@ -212,13 +300,33 @@ class CheckoutAssistenteV1:
             else None
         )
 
+        preferencia = carrinho.pagamento
+        momento = preferencia.momento if preferencia is not None else None
+        online = bool(preferencia is not None and preferencia.online)
+        provedor = (
+            self._provedor_online(contexto, metodo) if online else None
+        )
+        detalhes: tuple[tuple[str, str], ...] = ()
+        if preferencia is not None:
+            itens_detalhe: list[tuple[str, str]] = [
+                ("momento_pagamento", preferencia.momento.value),
+                ("forma_rotulo", preferencia.rotulo),
+                ("origem_cobranca", "atendente"),
+            ]
+            if preferencia.valor_para_troco is not None:
+                itens_detalhe.append(
+                    ("troco_para", str(preferencia.valor_para_troco))
+                )
+            detalhes = tuple(itens_detalhe)
         comando = ComandoCheckoutV1(
             pedido=pedido,
             timestamp=instante,
             pagamento_id=pagamento_id,
             metodo_pagamento=metodo if pedido.total.valor > 0 else None,
             snapshot_estoque=None,
-            recebimento_posterior=_recebimento_posterior(metodo),
+            provedor_pagamento=provedor,
+            recebimento_posterior=_recebimento_posterior(metodo, momento),
+            detalhes_pagamento=detalhes,
         )
 
         entrega = None
@@ -242,6 +350,28 @@ class CheckoutAssistenteV1:
 
         pagamento = resultado.pagamento
         reserva = resultado.reserva
+
+        cobranca: CobrancaOnlineAtendimento | None = None
+        cobranca_erro: str | None = None
+        if online and pagamento is not None and pagamento_id is not None:
+            if provedor is None:
+                # Verdade na conversa: sem gateway homologado não há
+                # cobrança; o cliente escolhe outra forma sem perder nada.
+                cobranca_erro = "gateway_nao_homologado"
+            else:
+                try:
+                    cobranca = self._disparar_cobranca(
+                        contexto=contexto,
+                        pagamento_id=pagamento_id,
+                        carrinho=carrinho,
+                    )
+                except Exception as exc:  # noqa: BLE001 - nunca silêncio
+                    codigo = str(exc).strip()
+                    cobranca_erro = (
+                        codigo
+                        if codigo and len(codigo) <= 80
+                        else "cobranca_online_falhou"
+                    )
 
         return ResultadoCheckoutAssistente(
             pedido_id=str(resultado.aguardando_confirmacao.pedido.id),
@@ -274,6 +404,8 @@ class CheckoutAssistenteV1:
             entrega_status=(
                 entrega.status.value if entrega is not None else None
             ),
+            cobranca=cobranca,
+            cobranca_erro=cobranca_erro,
             idempotente=(
                 resultado.pedido.idempotente
                 and (

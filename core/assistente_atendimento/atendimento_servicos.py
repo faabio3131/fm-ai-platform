@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from dataclasses import replace
 from decimal import Decimal
 
+from core.dominio.enums import PagamentoStatus
 from core.pagamentos.modelos import MetodoPagamento
 
 from .atendimento_adapters import PortaCheckoutAssistente, PortaHandoffAssistente
@@ -23,9 +24,13 @@ from .atendimento_modelos import (
     IntencaoAtendimento,
     ItemCarrinhoAtendimento,
     ModalidadePedidoAtendimento,
+    MomentoPagamentoAtendimento,
+    OpcoesPagamentoAtendimento,
+    PagadorAtendimento,
     PreferenciaPagamentoAtendimento,
     ProdutoCatalogoAtendimento,
     ResultadoAtendimento,
+    ResultadoCheckoutAssistente,
     SugestaoProdutoAtendimento,
 )
 from .atendimento_schemas import parse_intencao_atendimento
@@ -113,14 +118,119 @@ _ROTULOS_PAGAMENTO = {
     MetodoPagamento.PAGAMENTO_NA_ENTREGA: "pagamento na entrega",
 }
 
-# Ordem fixa das opções numeradas de pagamento (resolução determinística).
-OPCOES_PAGAMENTO: tuple[MetodoPagamento, ...] = (
-    MetodoPagamento.PIX,
-    MetodoPagamento.CARTAO_CREDITO,
-    MetodoPagamento.CARTAO_DEBITO,
-    MetodoPagamento.DINHEIRO,
-    MetodoPagamento.PAGAMENTO_NA_ENTREGA,
-)
+# D4: separar "quando paga" de "como paga". As chaves abaixo são as opções
+# numeradas apresentadas ao cliente; a ordem exibida é a desta tupla,
+# filtrada pelo que a unidade tem homologado/configurado.
+OPCAO_PIX_AGORA = "pix_agora"
+OPCAO_CARTAO_AGORA = "cartao_agora"
+OPCAO_NA_ENTREGA = "na_entrega"
+OPCAO_DINHEIRO = "dinheiro"
+OPCAO_MAQUININHA_CREDITO = "maquininha_credito"
+OPCAO_MAQUININHA_DEBITO = "maquininha_debito"
+
+_ROTULOS_OPCAO_PAGAMENTO = {
+    OPCAO_PIX_AGORA: "Pix agora",
+    OPCAO_CARTAO_AGORA: "Cartão agora (link seguro)",
+    OPCAO_NA_ENTREGA: "Na entrega/retirada",
+    OPCAO_DINHEIRO: "Dinheiro",
+    OPCAO_MAQUININHA_CREDITO: "Cartão na maquininha (crédito)",
+    OPCAO_MAQUININHA_DEBITO: "Cartão na maquininha (débito)",
+}
+
+# chave -> (método, momento); "na_entrega" abre a segunda pergunta.
+_PREFERENCIA_DA_OPCAO: dict[
+    str, tuple[MetodoPagamento, MomentoPagamentoAtendimento]
+] = {
+    OPCAO_PIX_AGORA: (MetodoPagamento.PIX, MomentoPagamentoAtendimento.AGORA),
+    OPCAO_CARTAO_AGORA: (
+        MetodoPagamento.CARTAO_CREDITO,
+        MomentoPagamentoAtendimento.AGORA,
+    ),
+    OPCAO_DINHEIRO: (
+        MetodoPagamento.DINHEIRO,
+        MomentoPagamentoAtendimento.NA_ENTREGA,
+    ),
+    OPCAO_MAQUININHA_CREDITO: (
+        MetodoPagamento.CARTAO_CREDITO,
+        MomentoPagamentoAtendimento.NA_ENTREGA,
+    ),
+    OPCAO_MAQUININHA_DEBITO: (
+        MetodoPagamento.CARTAO_DEBITO,
+        MomentoPagamentoAtendimento.NA_ENTREGA,
+    ),
+}
+
+
+def opcoes_pagamento_iniciais(
+    opcoes: OpcoesPagamentoAtendimento,
+) -> tuple[str, ...]:
+    """Primeira pergunta (quando paga), só com o que a unidade cobra."""
+    chaves: list[str] = []
+    if opcoes.pix_agora_disponivel:
+        chaves.append(OPCAO_PIX_AGORA)
+    if opcoes.cartao_agora_disponivel:
+        chaves.append(OPCAO_CARTAO_AGORA)
+    chaves.append(OPCAO_NA_ENTREGA)
+    return tuple(chaves)
+
+
+def opcoes_pagamento_na_entrega() -> tuple[str, ...]:
+    """Segunda pergunta (como paga na entrega/retirada)."""
+    return (OPCAO_DINHEIRO, OPCAO_MAQUININHA_CREDITO, OPCAO_MAQUININHA_DEBITO)
+
+
+def _lista_opcoes_pagamento(chaves: tuple[str, ...]) -> str:
+    return "\n".join(
+        f"{indice}. {_ROTULOS_OPCAO_PAGAMENTO[chave]}"
+        for indice, chave in enumerate(chaves, start=1)
+    )
+
+
+def _auditoria_opcoes_pagamento(
+    chaves: tuple[str, ...],
+) -> tuple[str, str]:
+    """Opções numeradas persistidas para resolver a resposta só com o número."""
+    return ("opcoes_pagamento", ",".join(chaves))
+
+
+def _preferencia_coletada(
+    *,
+    metodo: MetodoPagamento,
+    troco_para: Decimal | None,
+    momento: MomentoPagamentoAtendimento | None,
+    opcoes: OpcoesPagamentoAtendimento,
+) -> PreferenciaPagamentoAtendimento | None:
+    """Forma dita em texto livre/IA, validada contra o que a unidade cobra.
+
+    Pix dito pelo cliente é Pix agora — sem gateway homologado, não vira
+    preferência (a conversa pergunta as opções reais). "Cartão de crédito"
+    sem "agora/link" é maquininha na entrega/retirada, uso comum no
+    delivery; cartão agora só por escolha explícita nas opções.
+    """
+    if momento is None:
+        momento = (
+            MomentoPagamentoAtendimento.AGORA
+            if metodo is MetodoPagamento.PIX
+            else MomentoPagamentoAtendimento.NA_ENTREGA
+        )
+    if momento is MomentoPagamentoAtendimento.AGORA:
+        if metodo is MetodoPagamento.PIX and not opcoes.pix_agora_disponivel:
+            return None
+        if (
+            metodo is MetodoPagamento.CARTAO_CREDITO
+            and not opcoes.cartao_agora_disponivel
+        ):
+            return None
+    try:
+        return PreferenciaPagamentoAtendimento(
+            metodo=metodo,
+            valor_para_troco=(
+                troco_para if metodo is MetodoPagamento.DINHEIRO else None
+            ),
+            momento=momento,
+        )
+    except ValueError:
+        return None
 
 
 def _resumo_pedido(carrinho: CarrinhoAtendimento) -> str:
@@ -298,9 +408,21 @@ def _fingerprint(
     if pagamento is not None:
         pagamento_payload = (
             pagamento.metodo.value,
+            pagamento.momento.value if pagamento.momento is not None else None,
             (
                 str(pagamento.valor_para_troco)
                 if pagamento.valor_para_troco is not None
+                else None
+            ),
+            # Pagador entra só como hash: fingerprint não carrega CPF/e-mail.
+            (
+                hashlib.sha256(
+                    (
+                        f"{pagamento.pagador.nome}\0{pagamento.pagador.email}"
+                        f"\0{pagamento.pagador.documento}"
+                    ).encode()
+                ).hexdigest()
+                if pagamento.pagador is not None
                 else None
             ),
         )
@@ -326,7 +448,10 @@ def _fingerprint(
     ).hexdigest()
 
 
-def _estado_operacional(carrinho: CarrinhoAtendimento) -> EstadoAtendimento:
+def _estado_operacional(
+    carrinho: CarrinhoAtendimento,
+    opcoes: OpcoesPagamentoAtendimento | None = None,
+) -> EstadoAtendimento:
     if carrinho.modalidade is ModalidadePedidoAtendimento.INDEFINIDA:
         return EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA
     if (
@@ -336,11 +461,34 @@ def _estado_operacional(carrinho: CarrinhoAtendimento) -> EstadoAtendimento:
         return EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
     if carrinho.pagamento is None:
         return EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO
+    if (
+        opcoes is not None
+        and carrinho.pagamento.online
+        and carrinho.pagamento.pagador is None
+        and opcoes.pagador_exigido(carrinho.pagamento.metodo)
+    ):
+        return EstadoAtendimento.AGUARDANDO_DADOS_PAGADOR
     return EstadoAtendimento.AGUARDANDO_CONFIRMACAO_CLIENTE
 
 
-def _mensagem_operacional(carrinho: CarrinhoAtendimento) -> str:
-    estado = _estado_operacional(carrinho)
+def _mensagem_dados_pagador(carrinho: CarrinhoAtendimento) -> str:
+    rotulo = carrinho.pagamento.rotulo if carrinho.pagamento else "pagamento"
+    return (
+        f"Para gerar a cobrança do {rotulo}, preciso dos dados de quem "
+        "vai pagar: nome completo, CPF e e-mail. Pode mandar tudo numa "
+        "mensagem só, por exemplo: Maria Silva, CPF 123.456.789-09, "
+        "maria@email.com. Se preferir pagar na entrega/retirada, "
+        "responda na entrega."
+    )
+
+
+def _mensagem_operacional(
+    carrinho: CarrinhoAtendimento,
+    opcoes: OpcoesPagamentoAtendimento | None = None,
+    etapa_pagamento: str = "inicial",
+) -> str:
+    opcoes = opcoes or OpcoesPagamentoAtendimento()
+    estado = _estado_operacional(carrinho, opcoes)
     if estado is EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA:
         return (
             f"Anotei seu pedido ({_total_rotulo(carrinho)}). "
@@ -359,22 +507,25 @@ def _mensagem_operacional(carrinho: CarrinhoAtendimento) -> str:
             "(rua, número, bairro e CEP) para eu calcular a taxa."
         )
     if estado is EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO:
-        opcoes = "\n".join(
-            f"{indice}. {_ROTULOS_PAGAMENTO[metodo]}"
-            for indice, metodo in enumerate(OPCOES_PAGAMENTO, start=1)
-        )
+        if etapa_pagamento == "na_entrega":
+            return (
+                "Na entrega/retirada, como você prefere?\n"
+                f"{_lista_opcoes_pagamento(opcoes_pagamento_na_entrega())}\n"
+                "Responda com o número ou o nome. Se for dinheiro, "
+                "me diga se precisa de troco e para quanto."
+            )
         return (
             f"Resumo do pedido:\n{_resumo_pedido(carrinho)}\n"
-            f"Como você prefere pagar?\n{opcoes}\n"
-            "Responda com o número ou o nome. Se for dinheiro, "
-            "me diga se precisa de troco e para quanto."
+            "Como você prefere pagar?\n"
+            f"{_lista_opcoes_pagamento(opcoes_pagamento_iniciais(opcoes))}\n"
+            "Responda com o número ou o nome."
         )
+    if estado is EstadoAtendimento.AGUARDANDO_DADOS_PAGADOR:
+        return _mensagem_dados_pagador(carrinho)
     pagamento = carrinho.pagamento
     detalhe_pagamento = ""
     if pagamento is not None:
-        detalhe_pagamento = (
-            f"Pagamento: {_ROTULOS_PAGAMENTO.get(pagamento.metodo, pagamento.metodo.value)}"
-        )
+        detalhe_pagamento = f"Pagamento: {pagamento.rotulo}"
         if pagamento.valor_para_troco is not None:
             detalhe_pagamento += (
                 f" (troco para R$ {pagamento.valor_para_troco:.2f})"
@@ -384,9 +535,16 @@ def _mensagem_operacional(carrinho: CarrinhoAtendimento) -> str:
         "Entrega" if carrinho.modalidade is ModalidadePedidoAtendimento.ENTREGA
         else "Retirada"
     )
+    aviso_online = ""
+    if pagamento is not None and pagamento.online:
+        aviso_online = (
+            "Ao confirmar, gero a cobrança e te mando para pagar; "
+            "o pedido entra na cozinha após a confirmação do pagamento. "
+        )
     return (
         f"Resumo do pedido:\n{_resumo_pedido(carrinho)}\n"
         f"{modalidade}. {detalhe_pagamento}"
+        f"{aviso_online}"
         "Posso confirmar o pedido? Responda confirmo."
     )
 
@@ -396,6 +554,8 @@ def _proxima_etapa(
     carrinho: CarrinhoAtendimento,
     sugestao: SugestaoProdutoAtendimento | None,
     auditoria: tuple[tuple[str, str], ...],
+    opcoes: OpcoesPagamentoAtendimento | None = None,
+    etapa_pagamento: str = "inicial",
 ) -> tuple[EstadoAtendimento, str, tuple[tuple[str, str], ...]]:
     """Próximo estado sem reperguntar dado já coletado.
 
@@ -403,14 +563,128 @@ def _proxima_etapa(
     valor do pedido; aceite mantém modalidade/endereço/pagamento já
     coletados e segue para a próxima pergunta que ainda falta.
     """
-    estado = _estado_operacional(carrinho)
+    opcoes = opcoes or OpcoesPagamentoAtendimento()
+    estado = _estado_operacional(carrinho, opcoes)
     if sugestao is not None and ("oferta", "oferecida") not in auditoria:
         return (
             EstadoAtendimento.AGUARDANDO_RESPOSTA_OFERTA,
             _mensagem_oferta(sugestao, carrinho),
             (*auditoria, ("oferta", "oferecida")),
         )
-    return estado, _mensagem_operacional(carrinho), auditoria
+    auditoria = tuple(
+        (k, v) for k, v in auditoria if k != "opcoes_pagamento"
+    )
+    if estado is EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO:
+        chaves = (
+            opcoes_pagamento_na_entrega()
+            if etapa_pagamento == "na_entrega"
+            else opcoes_pagamento_iniciais(opcoes)
+        )
+        auditoria = (*auditoria, _auditoria_opcoes_pagamento(chaves))
+    return (
+        estado,
+        _mensagem_operacional(carrinho, opcoes, etapa_pagamento),
+        auditoria,
+    )
+
+
+def _expiracao_rotulo(expira_em: str | None) -> str:
+    if not expira_em:
+        return ""
+    try:
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo
+
+        instante = datetime.fromisoformat(expira_em.replace("Z", "+00:00"))
+        if instante.tzinfo is None:
+            instante = instante.replace(tzinfo=timezone.utc)
+        local = instante.astimezone(ZoneInfo("America/Sao_Paulo"))
+        return f" Vale até {local.strftime('%H:%M')} de hoje."
+    except (ValueError, KeyError):
+        return ""
+
+
+def mensagem_checkout_registrado(
+    carrinho: CarrinhoAtendimento,
+    checkout,
+) -> tuple[EstadoAtendimento, str]:
+    """Mensagem verdadeira pós-confirmo conforme quando/como paga (D4).
+
+    Online nunca diz "pagamento confirmado" antes do webhook autoritativo;
+    falha de gateway nunca é silêncio e oferece trocar a forma sem perder
+    carrinho/endereço.
+    """
+    pagamento = carrinho.pagamento
+    total = f"R$ {carrinho.total:.2f}"
+    identificacao = f" Pedido {str(checkout.pedido_id)[:8]}."
+    if pagamento is not None and pagamento.online:
+        cobranca = getattr(checkout, "cobranca", None)
+        if cobranca is not None:
+            if pagamento.metodo is MetodoPagamento.PIX and cobranca.pix_copia_cola:
+                mensagem = (
+                    f"Pedido registrado!{identificacao} Total {total}. "
+                    "Para concluir, pague o Pix copia e cola abaixo "
+                    f"no seu banco:\n{cobranca.pix_copia_cola}\n"
+                    "Assim que o pagamento for confirmado, seu pedido "
+                    "entra na cozinha e eu te aviso por aqui."
+                    f"{_expiracao_rotulo(cobranca.expira_em)} "
+                    "Se preferir outra forma de pagamento, me diga."
+                )
+                return (
+                    EstadoAtendimento.AGUARDANDO_PAGAMENTO_ONLINE,
+                    mensagem,
+                )
+            if cobranca.pagamento_url:
+                rotulo = (
+                    "Pix"
+                    if pagamento.metodo is MetodoPagamento.PIX
+                    else "cartão"
+                )
+                mensagem = (
+                    f"Pedido registrado!{identificacao} Total {total}. "
+                    f"Para concluir, pague no link seguro de {rotulo}:\n"
+                    f"{cobranca.pagamento_url}\n"
+                    "Nunca me passe o número do cartão por aqui. "
+                    "Assim que o pagamento for confirmado, seu pedido "
+                    "entra na cozinha e eu te aviso por aqui."
+                    f"{_expiracao_rotulo(cobranca.expira_em)} "
+                    "Se preferir outra forma de pagamento, me diga."
+                )
+                return (
+                    EstadoAtendimento.AGUARDANDO_PAGAMENTO_ONLINE,
+                    mensagem,
+                )
+        if getattr(checkout, "cobranca_erro", None):
+            mensagem = (
+                f"Seu pedido ficou registrado (total {total}), mas não "
+                "consegui gerar a cobrança online agora. Não se preocupe: "
+                "seu pedido e endereço estão guardados. Quer que eu tente "
+                "gerar de novo ou prefere pagar na entrega/retirada? "
+                "Responda tentar de novo ou na entrega."
+            )
+            return (
+                EstadoAtendimento.AGUARDANDO_PAGAMENTO_ONLINE,
+                mensagem,
+            )
+        # Compatibilidade: checkout sem cobrança (fakes/legado).
+        mensagem = (
+            f"Pedido confirmado! Total {total}. "
+            "Já enviei para a loja e te aviso por aqui quando "
+            "houver novidade do preparo e da entrega."
+        )
+        return (EstadoAtendimento.CHECKOUT_REGISTRADO, mensagem)
+    detalhe = ""
+    if pagamento is not None:
+        detalhe = f" Pagamento na entrega/retirada: {pagamento.rotulo}"
+        if pagamento.valor_para_troco is not None:
+            detalhe += f" (troco para R$ {pagamento.valor_para_troco:.2f})"
+        detalhe += "."
+    mensagem = (
+        f"Pedido confirmado! Total {total}.{detalhe} "
+        "Já enviei para a loja e te aviso por aqui quando "
+        "houver novidade do preparo e da entrega."
+    )
+    return (EstadoAtendimento.CHECKOUT_REGISTRADO, mensagem)
 
 
 class ServicoAssistenteAtendimento:
@@ -419,9 +693,14 @@ class ServicoAssistenteAtendimento:
         *,
         checkout: PortaCheckoutAssistente,
         handoff: PortaHandoffAssistente,
+        opcoes_pagamento: OpcoesPagamentoAtendimento | None = None,
     ) -> None:
         self.checkout = checkout
         self.handoff = handoff
+        # Produção sempre injeta as opções reais da unidade (fail-closed:
+        # sem gateway homologado, online não aparece). O default só
+        # preserva testes unitários do serviço puro.
+        self._opcoes = opcoes_pagamento or OpcoesPagamentoAtendimento()
 
     def _handoff(
         self,
@@ -596,9 +875,11 @@ class ServicoAssistenteAtendimento:
 
         itens_t = tuple(itens)
         pagamento_coletado = (
-            PreferenciaPagamentoAtendimento(
+            _preferencia_coletada(
                 metodo=intencao.pagamento,
-                valor_para_troco=intencao.troco_para,
+                troco_para=intencao.troco_para,
+                momento=None,
+                opcoes=self._opcoes,
             )
             if intencao.pagamento is not None
             else None
@@ -656,7 +937,7 @@ class ServicoAssistenteAtendimento:
             ("modalidade", carrinho.modalidade.value),
         )
         estado, mensagem, auditoria = _proxima_etapa(
-            carrinho=carrinho, sugestao=oferta, auditoria=auditoria
+            carrinho=carrinho, sugestao=oferta, auditoria=auditoria, opcoes=self._opcoes
         )
         return ResultadoAtendimento(
             estado=estado,
@@ -697,7 +978,7 @@ class ServicoAssistenteAtendimento:
         oferta = resultado.sugestao
         auditoria = (*resultado.auditoria, ("cliente", "registrado"))
         estado, mensagem, auditoria = _proxima_etapa(
-            carrinho=resultado.carrinho, sugestao=oferta, auditoria=auditoria
+            carrinho=resultado.carrinho, sugestao=oferta, auditoria=auditoria, opcoes=self._opcoes
         )
         nome = resultado.carrinho.cliente_nome
         saudacao = f"Pronto, {nome}! " if nome else "Pronto! "
@@ -731,7 +1012,7 @@ class ServicoAssistenteAtendimento:
         if not aceitar:
             auditoria = (*resultado.auditoria, ("oferta", "recusada"))
             estado, mensagem, auditoria = _proxima_etapa(
-                carrinho=carrinho, sugestao=None, auditoria=auditoria
+                carrinho=carrinho, sugestao=None, auditoria=auditoria, opcoes=self._opcoes
             )
             return ResultadoAtendimento(
                 estado=estado,
@@ -748,7 +1029,7 @@ class ServicoAssistenteAtendimento:
         if produto is None or any(item.produto_id == oferta.produto_id for item in carrinho.itens):
             auditoria = (*resultado.auditoria, ("oferta", "indisponivel"))
             estado, mensagem, auditoria = _proxima_etapa(
-                carrinho=carrinho, sugestao=None, auditoria=auditoria
+                carrinho=carrinho, sugestao=None, auditoria=auditoria, opcoes=self._opcoes
             )
             return ResultadoAtendimento(
                 estado=estado,
@@ -759,7 +1040,7 @@ class ServicoAssistenteAtendimento:
         if produto.preco != oferta.preco:
             auditoria = (*resultado.auditoria, ("oferta", "preco_alterado"))
             estado, mensagem, auditoria = _proxima_etapa(
-                carrinho=carrinho, sugestao=None, auditoria=auditoria
+                carrinho=carrinho, sugestao=None, auditoria=auditoria, opcoes=self._opcoes
             )
             return ResultadoAtendimento(
                 estado=estado,
@@ -817,7 +1098,7 @@ class ServicoAssistenteAtendimento:
             ("oferta_produto_id", produto.produto_id),
         )
         estado, mensagem, auditoria = _proxima_etapa(
-            carrinho=novo_carrinho, sugestao=None, auditoria=auditoria
+            carrinho=novo_carrinho, sugestao=None, auditoria=auditoria, opcoes=self._opcoes
         )
         return ResultadoAtendimento(
             estado=estado,
@@ -841,6 +1122,7 @@ class ServicoAssistenteAtendimento:
         pagamento: MetodoPagamento | None = None,
         troco_para: Decimal | None = None,
         cliente_nome: str | None = None,
+        momento_pagamento: MomentoPagamentoAtendimento | None = None,
     ) -> ResultadoAtendimento:
         """Aproveita dado útil informado fora do roteiro, sem reperguntar.
 
@@ -873,13 +1155,15 @@ class ServicoAssistenteAtendimento:
             )
             coletados.append("endereco")
         if pagamento is not None and carrinho.pagamento is None:
-            atualizacoes["pagamento"] = PreferenciaPagamentoAtendimento(
+            preferencia = _preferencia_coletada(
                 metodo=pagamento,
-                valor_para_troco=troco_para
-                if pagamento is MetodoPagamento.DINHEIRO
-                else None,
+                troco_para=troco_para,
+                momento=momento_pagamento,
+                opcoes=self._opcoes,
             )
-            coletados.append("pagamento")
+            if preferencia is not None:
+                atualizacoes["pagamento"] = preferencia
+                coletados.append("pagamento")
         if cliente_nome and cliente_nome.strip() and not carrinho.cliente_nome:
             atualizacoes["cliente_nome"] = cliente_nome.strip()
             coletados.append("nome")
@@ -929,7 +1213,7 @@ class ServicoAssistenteAtendimento:
             # a pergunta — recalcula a próxima etapa (P1, 16/12/2026).
             auditoria = (*resultado.auditoria, ("modalidade", modalidade.value))
             estado, mensagem, auditoria = _proxima_etapa(
-                carrinho=carrinho, sugestao=resultado.sugestao, auditoria=auditoria
+                carrinho=carrinho, sugestao=resultado.sugestao, auditoria=auditoria, opcoes=self._opcoes
             )
             return ResultadoAtendimento(
                 estado=estado,
@@ -954,7 +1238,7 @@ class ServicoAssistenteAtendimento:
         )
         auditoria = (*resultado.auditoria, ("modalidade", modalidade.value))
         estado, mensagem, auditoria = _proxima_etapa(
-            carrinho=atualizado, sugestao=resultado.sugestao, auditoria=auditoria
+            carrinho=atualizado, sugestao=resultado.sugestao, auditoria=auditoria, opcoes=self._opcoes
         )
         return ResultadoAtendimento(
             estado=estado,
@@ -1008,7 +1292,7 @@ class ServicoAssistenteAtendimento:
             ("taxa_entrega", str(cotacao.taxa)),
         )
         estado, mensagem, auditoria = _proxima_etapa(
-            carrinho=atualizado, sugestao=resultado.sugestao, auditoria=auditoria
+            carrinho=atualizado, sugestao=resultado.sugestao, auditoria=auditoria, opcoes=self._opcoes
         )
         return ResultadoAtendimento(
             estado=estado,
@@ -1023,12 +1307,108 @@ class ServicoAssistenteAtendimento:
             auditoria=auditoria,
         )
 
+    def escolher_opcao_pagamento(
+        self,
+        *,
+        resultado: ResultadoAtendimento,
+        opcao: str,
+        valor_para_troco: Decimal | str | float | None = None,
+    ) -> ResultadoAtendimento:
+        """Escolha numerada da pergunta quando/como paga (D4)."""
+        carrinho = resultado.carrinho
+        if carrinho is None:
+            raise ErroAssistenteAtendimento("carrinho_ausente")
+        if opcao == OPCAO_NA_ENTREGA:
+            if resultado.estado not in {
+                EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO,
+                EstadoAtendimento.AGUARDANDO_CONFIRMACAO_CLIENTE,
+                EstadoAtendimento.AGUARDANDO_DADOS_PAGADOR,
+            }:
+                raise ErroAssistenteAtendimento("forma_pagamento_fora_de_estado")
+            # Segunda pergunta: como paga na entrega/retirada. Limpa a
+            # preferência anterior para não fechar com forma presumida.
+            atualizado = replace(carrinho, pagamento=None)
+            auditoria = (
+                *resultado.auditoria,
+                ("etapa_pagamento", "na_entrega"),
+            )
+            estado, mensagem, auditoria = _proxima_etapa(
+                carrinho=atualizado,
+                sugestao=resultado.sugestao,
+                auditoria=auditoria,
+                opcoes=self._opcoes,
+                etapa_pagamento="na_entrega",
+            )
+            return ResultadoAtendimento(
+                estado=estado,
+                mensagem=mensagem,
+                carrinho=atualizado,
+                sugestao=resultado.sugestao,
+                auditoria=auditoria,
+            )
+        preferencia_opcao = _PREFERENCIA_DA_OPCAO.get(opcao)
+        if preferencia_opcao is None:
+            raise ErroAssistenteAtendimento("opcao_pagamento_invalida")
+        metodo, momento = preferencia_opcao
+        return self.definir_pagamento(
+            resultado=resultado,
+            metodo=metodo,
+            momento=momento,
+            valor_para_troco=valor_para_troco,
+        )
+
+    def definir_pagador(
+        self,
+        *,
+        resultado: ResultadoAtendimento,
+        pagador: PagadorAtendimento,
+    ) -> ResultadoAtendimento:
+        carrinho = resultado.carrinho
+        if (
+            carrinho is None
+            or carrinho.pagamento is None
+            or resultado.estado
+            is not EstadoAtendimento.AGUARDANDO_DADOS_PAGADOR
+        ):
+            raise ErroAssistenteAtendimento("dados_pagador_fora_de_estado")
+        preferencia = replace(carrinho.pagamento, pagador=pagador)
+        atualizado = replace(
+            carrinho,
+            pagamento=preferencia,
+            fingerprint=_fingerprint(
+                tenant_id=carrinho.tenant_id,
+                unidade_id=carrinho.unidade_id,
+                conversa_id=carrinho.conversa_id,
+                mensagem_id=carrinho.mensagem_id,
+                itens=carrinho.itens,
+                modalidade=carrinho.modalidade,
+                entrega=carrinho.entrega,
+                pagamento=preferencia,
+            ),
+        )
+        auditoria = (*resultado.auditoria, ("pagador", "coletado"))
+        estado, mensagem, auditoria = _proxima_etapa(
+            carrinho=atualizado,
+            sugestao=resultado.sugestao,
+            auditoria=auditoria,
+            opcoes=self._opcoes,
+        )
+        return ResultadoAtendimento(
+            estado=estado,
+            mensagem="Obrigado! " + mensagem,
+            carrinho=atualizado,
+            sugestao=resultado.sugestao,
+            auditoria=auditoria,
+        )
+
     def definir_pagamento(
         self,
         *,
         resultado: ResultadoAtendimento,
         metodo: MetodoPagamento,
         valor_para_troco: Decimal | str | float | None = None,
+        momento: MomentoPagamentoAtendimento | None = None,
+        pagador: PagadorAtendimento | None = None,
     ) -> ResultadoAtendimento:
         carrinho = resultado.carrinho
         if carrinho is None:
@@ -1036,6 +1416,7 @@ class ServicoAssistenteAtendimento:
         if resultado.estado not in {
             EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO,
             EstadoAtendimento.AGUARDANDO_CONFIRMACAO_CLIENTE,
+            EstadoAtendimento.AGUARDANDO_DADOS_PAGADOR,
         }:
             raise ErroAssistenteAtendimento("forma_pagamento_fora_de_estado")
         if carrinho.modalidade is ModalidadePedidoAtendimento.INDEFINIDA:
@@ -1057,10 +1438,42 @@ class ServicoAssistenteAtendimento:
             if troco < carrinho.total:
                 raise ErroAssistenteAtendimento("valor_para_troco_inferior_total")
 
+        # Nunca prometer o que não cobra: online só com gateway homologado.
+        momento_efetivo = momento or (
+            MomentoPagamentoAtendimento.AGORA
+            if metodo
+            in {MetodoPagamento.PIX, MetodoPagamento.CARTAO_CREDITO}
+            else MomentoPagamentoAtendimento.NA_ENTREGA
+        )
+        if momento_efetivo is MomentoPagamentoAtendimento.AGORA:
+            if metodo is MetodoPagamento.PIX and not (
+                self._opcoes.pix_agora_disponivel
+            ):
+                raise ErroAssistenteAtendimento("pix_agora_indisponivel")
+            if metodo is MetodoPagamento.CARTAO_CREDITO and not (
+                self._opcoes.cartao_agora_disponivel
+            ):
+                raise ErroAssistenteAtendimento("cartao_agora_indisponivel")
+        pagador_efetivo = pagador
+        if (
+            pagador_efetivo is None
+            and carrinho.pagamento is not None
+            and carrinho.pagamento.online
+            and momento_efetivo is MomentoPagamentoAtendimento.AGORA
+        ):
+            # Troca Pix<->cartão agora reaproveita o pagador já coletado.
+            pagador_efetivo = carrinho.pagamento.pagador
+
         try:
             preferencia = PreferenciaPagamentoAtendimento(
                 metodo=metodo,
                 valor_para_troco=troco,
+                momento=momento_efetivo,
+                pagador=(
+                    pagador_efetivo
+                    if momento_efetivo is MomentoPagamentoAtendimento.AGORA
+                    else None
+                ),
             )
         except ValueError as exc:
             raise ErroAssistenteAtendimento(str(exc)) from exc
@@ -1083,6 +1496,7 @@ class ServicoAssistenteAtendimento:
         auditoria = (
             *resultado.auditoria,
             ("metodo_pagamento_solicitado", metodo.value),
+            ("momento_pagamento", momento_efetivo.value),
             (
                 "troco_para",
                 (
@@ -1093,7 +1507,7 @@ class ServicoAssistenteAtendimento:
             ),
         )
         estado, mensagem, auditoria = _proxima_etapa(
-            carrinho=atualizado, sugestao=resultado.sugestao, auditoria=auditoria
+            carrinho=atualizado, sugestao=resultado.sugestao, auditoria=auditoria, opcoes=self._opcoes
         )
         return ResultadoAtendimento(
             estado=estado,
@@ -1146,6 +1560,12 @@ class ServicoAssistenteAtendimento:
             raise ErroAssistenteAtendimento(
                 "forma_pagamento_alterada_reconfirmacao_obrigatoria"
             )
+        if (
+            carrinho.pagamento.online
+            and carrinho.pagamento.pagador is None
+            and self._opcoes.pagador_exigido(carrinho.pagamento.metodo)
+        ):
+            raise ErroAssistenteAtendimento("dados_pagador_obrigatorios")
 
         cliente_ref = contexto.cliente.cliente_ref
         if cliente_ref is None or not cliente_ref.strip():
@@ -1184,19 +1604,30 @@ class ServicoAssistenteAtendimento:
             endereco_ref=endereco_ref,
         )
 
+        estado_final, mensagem_final = mensagem_checkout_registrado(
+            carrinho, checkout
+        )
         return ResultadoAtendimento(
-            estado=EstadoAtendimento.CHECKOUT_REGISTRADO,
-            mensagem=(
-                f"Pedido confirmado! Total R$ {carrinho.total:.2f}. "
-                "Já enviei para a loja e te aviso por aqui quando "
-                "houver novidade do preparo e da entrega."
-            ),
+            estado=estado_final,
+            mensagem=mensagem_final,
             carrinho=carrinho,
             checkout=checkout,
             auditoria=(
                 ("confirmacao_cliente", "explicita"),
                 ("checkout", "autoritativo"),
                 ("metodo_pagamento", carrinho.pagamento.metodo.value),
+                (
+                    "momento_pagamento",
+                    carrinho.pagamento.momento.value
+                    if carrinho.pagamento.momento is not None
+                    else "na_entrega",
+                ),
+                (
+                    "cobranca_online",
+                    checkout.cobranca.provedor
+                    if checkout.cobranca is not None
+                    else (checkout.cobranca_erro or "nao_aplicavel"),
+                ),
                 ("pedido", checkout.pedido_status),
                 (
                     "estoque",
@@ -1210,5 +1641,115 @@ class ServicoAssistenteAtendimento:
                     if checkout.entrega_status is not None
                     else "nao_aplicavel",
                 ),
+            ),
+        )
+
+    # -- D4: pós-checkout online (verdade na conversa) -------------------
+    def registrar_pagamento_online_confirmado(
+        self, *, resultado: ResultadoAtendimento
+    ) -> ResultadoAtendimento:
+        """Só chamar após confirmação autoritativa do provedor/webhook."""
+        checkout = resultado.checkout
+        novo_checkout = (
+            replace(checkout, pagamento_status=PagamentoStatus.PAGO)
+            if checkout is not None
+            else None
+        )
+        mensagem = (
+            "Pagamento confirmado ✅ Seu pedido entrou na cozinha e eu "
+            "te aviso por aqui quando houver novidade do preparo e da "
+            "entrega."
+        )
+        return ResultadoAtendimento(
+            estado=EstadoAtendimento.CHECKOUT_REGISTRADO,
+            mensagem=mensagem,
+            carrinho=resultado.carrinho,
+            checkout=novo_checkout,
+            sugestao=resultado.sugestao,
+            auditoria=(
+                *resultado.auditoria,
+                ("pagamento_online", "confirmado_autoritativo"),
+            ),
+        )
+
+    def registrar_cobranca_atualizada(
+        self,
+        *,
+        resultado: ResultadoAtendimento,
+        checkout: ResultadoCheckoutAssistente,
+        preferencia: PreferenciaPagamentoAtendimento | None = None,
+    ) -> ResultadoAtendimento:
+        """Nova cobrança/troca de forma sem perder carrinho e endereço."""
+        carrinho = resultado.carrinho
+        if carrinho is not None and preferencia is not None:
+            carrinho = replace(carrinho, pagamento=preferencia)
+        if carrinho is None:
+            raise ErroAssistenteAtendimento("carrinho_ausente")
+        estado, mensagem = mensagem_checkout_registrado(carrinho, checkout)
+        return ResultadoAtendimento(
+            estado=estado,
+            mensagem=mensagem,
+            carrinho=carrinho,
+            checkout=checkout,
+            sugestao=resultado.sugestao,
+            auditoria=(
+                *resultado.auditoria,
+                (
+                    "cobranca_online",
+                    checkout.cobranca.provedor
+                    if checkout.cobranca is not None
+                    else (checkout.cobranca_erro or "na_entrega"),
+                ),
+            ),
+        )
+
+    def registrar_cobranca_indisponivel(
+        self,
+        *,
+        resultado: ResultadoAtendimento,
+        status_cobranca: str,
+    ) -> ResultadoAtendimento:
+        """Expiração/recusa/divergência: avisa e oferece troca, sem silêncio."""
+        textos = {
+            "expirado": (
+                "A cobrança expirou antes do pagamento. Seu pedido e "
+                "endereço continuam guardados. Quer que eu gere uma nova "
+                "cobrança ou prefere pagar na entrega/retirada? Responda "
+                "tentar de novo ou na entrega."
+            ),
+            "recusado": (
+                "O pagamento não foi aprovado pelo banco/gateway. Seu "
+                "pedido e endereço continuam guardados. Quer tentar de "
+                "novo ou prefere pagar na entrega/retirada? Responda "
+                "tentar de novo ou na entrega."
+            ),
+            "cancelado": (
+                "A cobrança foi cancelada antes do pagamento. Seu pedido "
+                "e endereço continuam guardados. Quer que eu gere uma "
+                "nova cobrança ou prefere pagar na entrega/retirada? "
+                "Responda tentar de novo ou na entrega."
+            ),
+            "divergente": (
+                "Recebi um pagamento com valor diferente do pedido, então "
+                "não confirmei automaticamente e avisei a loja para "
+                "conferir. Seu pedido está guardado; a equipe te chama "
+                "por aqui."
+            ),
+        }
+        mensagem = textos.get(
+            status_cobranca,
+            "Ainda não recebi a confirmação do pagamento. Assim que o "
+            "banco confirmar, seu pedido entra na cozinha e eu te aviso. "
+            "Se preferir outra forma de pagamento, me diga.",
+        )
+        return ResultadoAtendimento(
+            estado=EstadoAtendimento.AGUARDANDO_PAGAMENTO_ONLINE,
+            mensagem=mensagem,
+            carrinho=resultado.carrinho,
+            checkout=resultado.checkout,
+            sugestao=resultado.sugestao,
+            auditoria=(
+                *resultado.auditoria,
+                ("cobranca_online_status", status_cobranca),
             ),
         )

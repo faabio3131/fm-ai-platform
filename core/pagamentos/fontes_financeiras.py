@@ -15,7 +15,7 @@ from .adapters import CobrancaProvedor
 from .erros import FonteFinanceiraNaoConfiavel, RecursoPagamentoIndisponivel
 from .modelos import MetodoPagamento, ResultadoPagamento
 from .repositorios import RepositorioPagamentos
-from .servicos import _confirmar_pagamento_validado
+from .servicos import _confirmar_pagamento_validado, registrar_divergencia_pagamento
 
 _STATUS_PAGOS = frozenset({"pago", "paid", "approved", "aprovado", "autorizado"})
 
@@ -45,6 +45,23 @@ def confirmar_pix_por_consulta_provedor(
         raise FonteFinanceiraNaoConfiavel("provedor da consulta diverge do pagamento")
     if cobranca.id_externo.strip() == "":
         raise FonteFinanceiraNaoConfiavel("consulta sem referência externa")
+    if cobranca.valor != pagamento.valor_previsto:
+        # D4: valor divergente não confirma (nem parcial); cai para
+        # conferência humana com alerta na Central.
+        registrar_divergencia_pagamento(
+            contexto=contexto,
+            repositorio=repositorio,
+            pagamento_id=pagamento_id,
+            valor_informado=cobranca.valor,
+            motivo=f"consulta_{provedor.strip().casefold()}_valor_divergente",
+            idempotency_key=(
+                f"divergencia:{provedor.strip().casefold()}:"
+                f"{cobranca.id_externo}:{cobranca.valor.valor}"
+            ),
+            timestamp=timestamp,
+            referencia_externa=cobranca.id_externo,
+        )
+        return None
 
     return _confirmar_pagamento_validado(
         contexto=contexto,

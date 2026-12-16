@@ -23,9 +23,98 @@ class EstadoAtendimento(StrEnum):
     AGUARDANDO_MODALIDADE_ENTREGA = "aguardando_modalidade_entrega"
     AGUARDANDO_ENDERECO_ENTREGA = "aguardando_endereco_entrega"
     AGUARDANDO_FORMA_PAGAMENTO = "aguardando_forma_pagamento"
+    AGUARDANDO_DADOS_PAGADOR = "aguardando_dados_pagador"
     AGUARDANDO_CONFIRMACAO_CLIENTE = "aguardando_confirmacao_cliente"
+    AGUARDANDO_PAGAMENTO_ONLINE = "aguardando_pagamento_online"
     CHECKOUT_REGISTRADO = "checkout_registrado"
     HANDOFF_HUMANO = "handoff_humano"
+
+
+class MomentoPagamentoAtendimento(StrEnum):
+    """Quando o cliente paga, separado de como ele paga (D4)."""
+
+    AGORA = "agora"
+    NA_ENTREGA = "na_entrega"
+
+
+def _documento_valido(digitos: str) -> bool:
+    """CPF (11) ou CNPJ (14) com dígitos verificadores; nunca inventa dado."""
+    if len(digitos) not in {11, 14} or len(set(digitos)) == 1:
+        return False
+    numeros = [int(c) for c in digitos]
+    if len(digitos) == 11:
+        for corte in (9, 10):
+            soma = sum(n * (corte + 1 - i) for i, n in enumerate(numeros[:corte]))
+            resto = (soma * 10) % 11
+            if (0 if resto == 10 else resto) != numeros[corte]:
+                return False
+        return True
+    for corte, pesos in (
+        (12, (5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)),
+        (13, (6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)),
+    ):
+        soma = sum(n * p for n, p in zip(numeros[:corte], pesos, strict=True))
+        resto = soma % 11
+        if (0 if resto < 2 else 11 - resto) != numeros[corte]:
+            return False
+    return True
+
+
+@dataclass(frozen=True)
+class PagadorAtendimento:
+    """Dados do pagador exigidos por alguns gateways (nome/e-mail/CPF).
+
+    Coletados do próprio cliente, usados só para gerar a cobrança e nunca
+    ecoados em mensagem, auditoria ou log.
+    """
+
+    nome: str
+    email: str
+    documento: str
+
+    def __post_init__(self) -> None:
+        nome = " ".join(self.nome.split())
+        email = self.email.strip().casefold()
+        documento = "".join(c for c in self.documento if c.isdigit())
+        if len(nome) < 2 or len(nome) > 100:
+            raise ValueError("pagador_nome_invalido")
+        local, _, dominio = email.partition("@")
+        if not local or "." not in dominio or " " in email or len(email) > 160:
+            raise ValueError("pagador_email_invalido")
+        if not _documento_valido(documento):
+            raise ValueError("pagador_documento_invalido")
+        object.__setattr__(self, "nome", nome)
+        object.__setattr__(self, "email", email)
+        object.__setattr__(self, "documento", documento)
+
+
+@dataclass(frozen=True)
+class OpcoesPagamentoAtendimento:
+    """O que a unidade pode oferecer de verdade (gateway homologado, D4).
+
+    Sem gateway homologado em produção, Pix/cartão "agora" não aparecem:
+    nunca prometer o que não cobra. O default permissivo existe só para
+    compatibilidade de testes/unitários do serviço puro; o runtime de
+    produção sempre resolve as opções reais da unidade (fail-closed).
+    """
+
+    pix_agora_disponivel: bool = True
+    cartao_agora_disponivel: bool = True
+    pagador_exigido_pix: bool = False
+    pagador_exigido_cartao: bool = False
+    pix_provedor: str | None = None
+    cartao_provedor: str | None = None
+
+    @classmethod
+    def somente_na_entrega(cls) -> OpcoesPagamentoAtendimento:
+        return cls(pix_agora_disponivel=False, cartao_agora_disponivel=False)
+
+    def pagador_exigido(self, metodo: MetodoPagamento) -> bool:
+        if metodo is MetodoPagamento.PIX:
+            return self.pagador_exigido_pix
+        if metodo is MetodoPagamento.CARTAO_CREDITO:
+            return self.pagador_exigido_cartao
+        return False
 
 
 @dataclass(frozen=True)
@@ -148,16 +237,58 @@ class CotacaoEntregaAtendimento:
 class PreferenciaPagamentoAtendimento:
     metodo: MetodoPagamento
     valor_para_troco: Decimal | None = None
+    momento: MomentoPagamentoAtendimento | None = None
+    pagador: PagadorAtendimento | None = None
 
     def __post_init__(self) -> None:
-        if self.valor_para_troco is None:
-            return
-        valor = Decimal(str(self.valor_para_troco)).quantize(Decimal("0.01"))
-        if self.metodo is not MetodoPagamento.DINHEIRO:
-            raise ValueError("troco_somente_para_dinheiro")
-        if valor <= 0:
-            raise ValueError("valor_para_troco_invalido")
-        object.__setattr__(self, "valor_para_troco", valor)
+        momento = self.momento
+        if momento is None:
+            # Compatibilidade: Pix/crédito sem momento explícito era a
+            # preferência "agora"; dinheiro/débito/na-entrega, na entrega.
+            momento = (
+                MomentoPagamentoAtendimento.AGORA
+                if self.metodo
+                in {MetodoPagamento.PIX, MetodoPagamento.CARTAO_CREDITO}
+                else MomentoPagamentoAtendimento.NA_ENTREGA
+            )
+            object.__setattr__(self, "momento", momento)
+        if momento is MomentoPagamentoAtendimento.AGORA and self.metodo not in {
+            MetodoPagamento.PIX,
+            MetodoPagamento.CARTAO_CREDITO,
+        }:
+            raise ValueError("pagamento_agora_somente_pix_ou_cartao_credito")
+        if momento is MomentoPagamentoAtendimento.NA_ENTREGA and self.metodo in {
+            MetodoPagamento.PIX,
+        }:
+            raise ValueError("pix_na_entrega_nao_suportado")
+        if self.valor_para_troco is not None:
+            valor = Decimal(str(self.valor_para_troco)).quantize(Decimal("0.01"))
+            if self.metodo is not MetodoPagamento.DINHEIRO:
+                raise ValueError("troco_somente_para_dinheiro")
+            if valor <= 0:
+                raise ValueError("valor_para_troco_invalido")
+            object.__setattr__(self, "valor_para_troco", valor)
+
+    @property
+    def online(self) -> bool:
+        return self.momento is MomentoPagamentoAtendimento.AGORA
+
+    @property
+    def rotulo(self) -> str:
+        """Rótulo de cliente, sem prometer liquidação."""
+        if self.metodo is MetodoPagamento.PIX:
+            return "Pix agora"
+        if self.metodo is MetodoPagamento.CARTAO_CREDITO:
+            return (
+                "cartão agora (link seguro)"
+                if self.online
+                else "cartão de crédito na maquininha"
+            )
+        if self.metodo is MetodoPagamento.CARTAO_DEBITO:
+            return "cartão de débito na maquininha"
+        if self.metodo is MetodoPagamento.DINHEIRO:
+            return "dinheiro na entrega/retirada"
+        return "pagamento na entrega/retirada"
 
     def troco_estimado(self, total: Decimal) -> Decimal:
         if self.valor_para_troco is None:
@@ -202,6 +333,24 @@ class CarrinhoAtendimento:
 
 
 @dataclass(frozen=True)
+class CobrancaOnlineAtendimento:
+    """Cobrança gerada no gateway homologado, pronta para o cliente pagar.
+
+    Existir cobrança não é pagamento confirmado: a confirmação só vem do
+    webhook/consulta autoritativa do provedor.
+    """
+
+    provedor: str
+    status_provedor: str
+    pix_copia_cola: str | None = None
+    qr_code_url: str | None = None
+    qr_code_base64: str | None = None
+    pagamento_url: str | None = None
+    expira_em: str | None = None
+    idempotente: bool = False
+
+
+@dataclass(frozen=True)
 class ResultadoCheckoutAssistente:
     pedido_id: str
     pedido_status: str
@@ -213,6 +362,8 @@ class ResultadoCheckoutAssistente:
     entrega_id: str | None = None
     entrega_status: str | None = None
     idempotente: bool = False
+    cobranca: CobrancaOnlineAtendimento | None = None
+    cobranca_erro: str | None = None
 
 
 @dataclass(frozen=True)

@@ -51,6 +51,14 @@ class ResumoFinanceiroCentral:
     venda_legada_id: str | None = None
     reconciliacao_id: str | None = None
     reconciliacao_status: str | None = None
+    # D4: forma/momento/troco/maquininha/divergência para operador e caixa.
+    metodo: str | None = None
+    momento: str | None = None
+    forma_rotulo: str | None = None
+    troco_para: str | None = None
+    provedor: str | None = None
+    pagamento_status: str | None = None
+    divergencia_valor: bool = False
 
 
 @dataclass(frozen=True)

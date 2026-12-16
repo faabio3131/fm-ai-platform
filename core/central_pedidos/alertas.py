@@ -29,6 +29,14 @@ def calcular_alertas(
     )
     alertas: list[AlertaPedidoCentral] = []
     terminais = {"concluido", "cancelado"}
+    if financeiro.divergencia_valor:
+        alertas.append(
+            AlertaPedidoCentral(
+                "PAGAMENTO_VALOR_DIVERGENTE",
+                "alta",
+                "Pagamento com valor divergente: conferir antes de liberar",
+            )
+        )
     if status not in terminais and financeiro.situacao in {"pendente", "parcial"}:
         alertas.append(
             AlertaPedidoCentral("PAGAMENTO_PENDENTE", "atencao", "Pagamento pendente")

@@ -13,6 +13,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from application.finalizacao_pagamento import finalizar_pagamento_liquidado_em_transacao
+from application.pagamento_divergencia import (
+    eh_divergencia_valor,
+    registrar_divergencia_em_transacao,
+)
 from core.dominio.dinheiro import Dinheiro
 from core.pagamentos.modelos import (
     MetodoPagamento,
@@ -61,8 +65,17 @@ def _ref(contexto: ContextoExecucao, payment_id: str) -> str:
     return "kd-" + hashlib.sha256(raw.encode()).hexdigest()[:36]
 
 
-def _permissoes(contexto: ContextoExecucao, *, confirmar: bool = False) -> None:
+def _permissoes(
+    contexto: ContextoExecucao,
+    *,
+    confirmar: bool = False,
+    permissoes_exigidas: frozenset[Permissao] | None = None,
+) -> None:
+    # D4: atendente/cardápio chamam com contexto estreito próprio
+    # (sem PDV_OPERAR); o PDV mantém a exigência histórica.
     required = {Permissao.PDV_OPERAR, Permissao.PAGAMENTO_REGISTRAR}
+    if permissoes_exigidas is not None:
+        required = set(permissoes_exigidas)
     if confirmar:
         required.add(Permissao.PAGAMENTO_CONFIRMAR)
     if not required.issubset(contexto.permissoes):
@@ -112,8 +125,9 @@ def _out(payment, link: CheckoutPagarMe, repeat: bool) -> ResultadoCheckoutPagar
 def iniciar_checkout_pagarme_pdv(
     *, contexto: ContextoExecucao, pagamento_id: str,
     session_factory: Callable[[], Session], adapter_factory: Any | None = None,
+    permissoes_exigidas: frozenset[Permissao] | None = None,
 ) -> ResultadoCheckoutPagarMe:
-    _permissoes(contexto)
+    _permissoes(contexto, permissoes_exigidas=permissoes_exigidas)
     factory = adapter_factory or PagarMeAdapterFactory()
     reference = _ref(contexto, pagamento_id)
     with UnitOfWorkV1(session_factory) as uow:
@@ -161,8 +175,9 @@ def iniciar_checkout_pagarme_pdv(
 def verificar_checkout_pagarme_pdv(
     *, contexto: ContextoExecucao, pagamento_id: str,
     session_factory: Callable[[], Session], adapter_factory: Any | None = None,
+    permissoes_exigidas: frozenset[Permissao] | None = None,
 ) -> ResultadoCheckoutPagarMe:
-    _permissoes(contexto, confirmar=True)
+    _permissoes(contexto, confirmar=True, permissoes_exigidas=permissoes_exigidas)
     factory = adapter_factory or PagarMeAdapterFactory()
     with UnitOfWorkV1(session_factory) as uow:
         payment = _pagamento(uow, contexto, pagamento_id)
@@ -175,15 +190,32 @@ def verificar_checkout_pagarme_pdv(
             session=uow.session, tenant_id=payment.tenant_id,
             unidade_id=payment.unidade_id, servico=_service(payment),
         )
-        link = adapter.buscar_link(
-            reference=link_ref, method=_metodo(payment), amount=payment.valor_previsto,
-        )
-        if link is None:
-            raise ErroPagarMe("pagarme_link_nao_localizado")
-        financial = adapter.consultar_pagamento(
-            reference=link_ref, method=_metodo(payment),
-            amount=payment.valor_previsto,
-        )
+        try:
+            link = adapter.buscar_link(
+                reference=link_ref, method=_metodo(payment), amount=payment.valor_previsto,
+            )
+            if link is None:
+                raise ErroPagarMe("pagarme_link_nao_localizado")
+            financial = adapter.consultar_pagamento(
+                reference=link_ref, method=_metodo(payment),
+                amount=payment.valor_previsto,
+            )
+        except ErroPagarMe as exc:
+            if not eh_divergencia_valor(exc):
+                raise
+            uow.rollback()
+            registrar_divergencia_em_transacao(
+                uow=uow, tenant_id=payment.tenant_id,
+                unidade_id=payment.unidade_id, pagamento_id=payment.id,
+                provedor="pagarme", motivo=str(exc),
+                referencia_externa=link_ref,
+                correlation_id=binding.correlation_id,
+            )
+            payment = _pagamento(uow, contexto, pagamento_id)
+            return ResultadoCheckoutPagarMe(
+                payment.id, "", "", "divergente",
+                payment.status.value, True,
+            )
         if financial.status == "pago" and payment.valor_pago.valor == 0:
             now = datetime.now(timezone.utc)
             trusted = ContextoExecucao.sistema(
@@ -370,16 +402,28 @@ def receber_webhook_pagarme(
                 raise ErroPagarMe("pagarme_webhook_servico_divergente")
             if payment.valor_pago.valor > 0:
                 return True
-            link = adapter.buscar_link(
-                reference=reference, method=_metodo(payment),
-                amount=payment.valor_previsto,
-            )
-            if link is None:
-                raise ErroPagarMe("pagarme_webhook_link_nao_localizado")
-            financial = adapter.consultar_pagamento(
-                reference=reference, method=_metodo(payment),
-                amount=payment.valor_previsto,
-            )
+            try:
+                link = adapter.buscar_link(
+                    reference=reference, method=_metodo(payment),
+                    amount=payment.valor_previsto,
+                )
+                if link is None:
+                    raise ErroPagarMe("pagarme_webhook_link_nao_localizado")
+                financial = adapter.consultar_pagamento(
+                    reference=reference, method=_metodo(payment),
+                    amount=payment.valor_previsto,
+                )
+            except ErroPagarMe as exc:
+                if not eh_divergencia_valor(exc):
+                    raise
+                uow.rollback()
+                registrar_divergencia_em_transacao(
+                    uow=uow, tenant_id=tenant_id, unidade_id=unidade_id,
+                    pagamento_id=binding.pagamento_id, provedor="pagarme",
+                    motivo=str(exc), referencia_externa=reference,
+                    correlation_id=binding.correlation_id,
+                )
+                return True
             if financial.status != "pago" or not financial.charge_id:
                 return False
             now = datetime.now(timezone.utc)
