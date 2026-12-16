@@ -687,6 +687,23 @@ def _cep(texto: str) -> str | None:
     return distintos[0]
 
 
+def _numero_imovel(texto: str) -> str | None:
+    """Número da casa explícito: 'número 53', 'nº 53' ou CEP + ', 53'.
+
+    Nunca presume: dígito solto pode ser opção do cardápio.
+    """
+    match = re.search(
+        r"\bn(?:[uú]mero|[º°.])\s*(\d{1,6})\b", texto, flags=re.IGNORECASE
+    )
+    if match:
+        return match.group(1)
+    match = re.search(
+        r"(?<!\d)\d{5}[-\s]?\d{3}(?!\d)\s*[,;]\s*(\d{1,6})\s*$",
+        texto,
+    )
+    return match.group(1) if match else None
+
+
 def _tentativa_cep(texto: str) -> str | None:
     """Sequência de dígitos que parece tentativa de CEP (7–11 dígitos).
 
@@ -952,6 +969,11 @@ class RuntimeCanalWhatsAppV1:
             is not EstadoAtendimento.AGUARDANDO_ESCLARECIMENTO_PRODUTO
             or not runtime.resultado.mensagem.strip()
             or "/cardapio/" in runtime.resultado.mensagem
+            or (
+                "opções do nosso cardápio" not in runtime.resultado.mensagem
+                and "Responda com o número da opção"
+                not in runtime.resultado.mensagem
+            )
         ):
             return runtime
         link = self._link_cardapio_publico(
@@ -1714,6 +1736,14 @@ class RuntimeCanalWhatsAppV1:
             ) < 2:
                 # Guardado só com CEP (estado legado) não é endereço.
                 endereco_texto = None
+            if not endereco_texto and _numero_imovel(texto):
+                # CEP + número da casa: o Maps resolve rua/bairro
+                # (Fabio, 16/12/2026: "07794080 número 53"). A cotação
+                # valida CEP, número, rua e bairro geocodificados e
+                # falha fechado pedindo endereço completo se não achar.
+                endereco_texto = (
+                    f"{cep[:5]}-{cep[5:]}, número {_numero_imovel(texto)}"
+                )
             if not endereco_texto:
                 # CEP isolado fica anotado no estado: a próxima
                 # mensagem com rua/número/bairro cota sem reperguntar
@@ -1730,7 +1760,8 @@ class RuntimeCanalWhatsAppV1:
                         mensagem=(
                             f"Anotei o CEP {cep}. Agora me passa o "
                             "endereço completo (rua, número e bairro) "
-                            "para eu calcular a taxa de entrega."
+                            "ou só o número da casa que eu localizo "
+                            "pelo CEP para calcular a taxa de entrega."
                         ),
                         auditoria=auditoria,
                     ),
@@ -2426,7 +2457,6 @@ class RuntimeCanalWhatsAppV1:
         mensagem_pendente = (
             previous.resultado.mensagem.strip() if envio_pendente else ""
         )
-        conversa_nova = previous is None
 
         cota_ia = None
         if mensagem.tipo in {"text", "audio"} and not (
@@ -2547,10 +2577,12 @@ class RuntimeCanalWhatsAppV1:
                 motivo=f"mensagem_whatsapp_nao_suportada:{mensagem.tipo}",
             )
 
-        if conversa_nova:
-            runtime_atual = self._com_link_na_saudacao(
-                runtime_atual, tenant_id=tenant_id, unidade_id=unidade_id
-            )
+        # Link em toda saudação com cardápio numerado, inclusive
+        # cliente retornando (conversa já existia): antes só conversa
+        # nova ganhava link e a prova de 16/12/2026 veio sem.
+        runtime_atual = self._com_link_na_saudacao(
+            runtime_atual, tenant_id=tenant_id, unidade_id=unidade_id
+        )
         if envio_pendente:
             auditoria = tuple(
                 (k, v)

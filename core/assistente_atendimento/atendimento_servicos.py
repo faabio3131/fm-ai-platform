@@ -1297,6 +1297,7 @@ class ServicoAssistenteAtendimento:
         return ResultadoAtendimento(
             estado=estado,
             mensagem=(
+                f"Encontrei seu endereço: {cotacao.endereco_formatado}. "
                 f"Entrega para {cotacao.nome_area}: taxa R$ {cotacao.taxa:.2f}, "
                 f"prazo estimado de {cotacao.sla_minutos} a "
                 f"{cotacao.sla_maxutos} min. "

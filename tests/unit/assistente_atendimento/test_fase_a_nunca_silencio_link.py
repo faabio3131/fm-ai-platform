@@ -844,3 +844,61 @@ def test_p2k_mesmo_cep_repetido_nao_e_ambiguo():
         recipient=TELEFONE, mensagem_id="m2",
     )
     assert fake.cotacoes == [("Rua teste 123 CEP 08055309", "08055309")]
+
+
+def test_cep_com_numero_cota_via_maps_sem_pedir_rua():
+    """Transcrição 16/12/2026: '07794080 número 53' — Maps deve
+    resolver rua/bairro pelo CEP+número, não pedir endereço completo."""
+    fake = RuntimeFake()
+    canal = _canal(fake)
+    atual = _runtime(EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA)
+    atual = canal._avancar(runtime=atual, texto="2", recipient=TELEFONE, mensagem_id="m2")
+    atual = canal._avancar(
+        runtime=atual, texto="07794080 número 53", recipient=TELEFONE,
+        mensagem_id="m3",
+    )
+    assert fake.cotacoes == [("07794-080, número 53", "07794080")]
+    assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO
+
+
+def test_cep_isolado_sem_numero_continua_pedindo_numero():
+    fake = RuntimeFake()
+    runtime = _runtime(
+        EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+        carrinho=_carrinho(modalidade=ModalidadePedidoAtendimento.ENTREGA),
+    )
+    atual = _canal(fake)._avancar(
+        runtime=runtime, texto="07794080", recipient=TELEFONE, mensagem_id="m2"
+    )
+    assert fake.cotacoes == []
+    assert "número" in atual.resultado.mensagem
+
+
+def test_link_na_saudacao_cliente_retornando(monkeypatch):
+    """Saudação com cardápio numerado recebe link mesmo se a conversa
+    já existia (previous != None); antes só conversa nova ganhava."""
+    factory = _infra(monkeypatch)
+    canal = RuntimeCanalWhatsAppV1(
+        factory, runtime=RuntimeFake(inicial=_saudacao()),
+        handoff=HandoffFake(), link_cardapio_resolver=lambda _t, _u: LINK,
+    )
+    adapter = AdapterFake()
+    canal.processar_mensagem(tenant_id=TENANT, unidade_id=UNIDADE,
+                             mensagem=_msg("m1", "boa tarde"), adapter=adapter)
+    canal.processar_mensagem(tenant_id=TENANT, unidade_id=UNIDADE,
+                             mensagem=_msg("m2", "boa tarde"), adapter=adapter)
+    assert LINK in adapter.envios[-1]
+
+
+def test_cep_anotado_depois_numero_cota():
+    fake = RuntimeFake()
+    canal = _canal(fake)
+    runtime = _runtime(
+        EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+        carrinho=_carrinho(modalidade=ModalidadePedidoAtendimento.ENTREGA),
+    )
+    atual = canal._avancar(runtime=runtime, texto="07794080",
+                           recipient=TELEFONE, mensagem_id="m2")
+    atual = canal._avancar(runtime=atual, texto="número 53",
+                           recipient=TELEFONE, mensagem_id="m3")
+    assert fake.cotacoes == [("07794-080, número 53", "07794080")]
