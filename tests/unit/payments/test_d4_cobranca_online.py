@@ -18,6 +18,7 @@ from application.baixa_pagamento_entrega import baixar_pagamento_na_entrega
 from application.cobranca_online import (
     detalhes_pagamento_pedido,
     iniciar_cobranca_online,
+    linha_pagamento_na_entrega,
     resolver_opcoes_cobranca,
     trocar_forma_pagamento,
     verificar_cobranca_online,
@@ -399,6 +400,10 @@ def test_t_d4_3_pix_expirado_troca_para_dinheiro_sem_perder_pedido():
     assert pedidos == 1  # mesmo pedido, itens/endereço preservados
     assert detalhes["forma_rotulo"] == "dinheiro na entrega/retirada"
     assert detalhes["troco_para"] == "100.00"
+    # Ticket da cozinha: linha sanitizada, sem contato/endereço.
+    assert linha_pagamento_na_entrega(detalhes) == (
+        "PAGAMENTO NA ENTREGA: dinheiro — troco para R$ 100,00"
+    )
     assert detalhes["recebimento_posterior"] is True
 
 
@@ -463,6 +468,10 @@ def test_t_d4_5_na_entrega_dinheiro_troco_e_maquininha_baixa_manual():
         )
     assert detalhes["forma_rotulo"] == "dinheiro na entrega/retirada"
     assert detalhes["troco_para"] == "100.00"
+    # Ticket da cozinha: linha sanitizada, sem contato/endereço.
+    assert linha_pagamento_na_entrega(detalhes) == (
+        "PAGAMENTO NA ENTREGA: dinheiro — troco para R$ 100,00"
+    )
 
     contexto_caixa = _contexto(
         permissoes=frozenset(
@@ -489,6 +498,19 @@ def test_t_d4_5_na_entrega_dinheiro_troco_e_maquininha_baixa_manual():
         )
     assert detalhes2["forma_rotulo"] == "cartão de crédito na maquininha"
     assert detalhes2["status"] == "aguardando_entrega"
+    assert linha_pagamento_na_entrega(detalhes2) == (
+        "PAGAMENTO NA ENTREGA: maquininha crédito"
+    )
+    # Pix online aguardando: sem linha (e bloqueado fora da cozinha).
+    assert linha_pagamento_na_entrega(
+        {
+            "status": "aguardando_pagamento",
+            "metodo": "pix",
+            "momento": "agora",
+            "recebimento_posterior": False,
+            "troco_para": None,
+        }
+    ) is None
     baixa2 = baixar_pagamento_na_entrega(
         contexto=contexto_caixa,
         pedido_id=checkout2.pedido_id,

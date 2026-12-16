@@ -16,6 +16,11 @@ from core.kds import (
     RepositorioKDSSQLAlchemy,
     ServicoKDS,
 )
+from core.pagamentos.modelos_orm import (
+    ObrigacaoPagamentoORM,
+    PagamentoORM,
+    TransacaoPagamentoORM,
+)
 from core.pedidos.modelos_orm import ItemPedidoORM, PedidoORM
 from core.seguranca import MATRIZ_PADRAO, ContextoExecucao, Papel
 from migrations.runner import run_migrations
@@ -42,7 +47,7 @@ def _contexto() -> ContextoExecucao:
     )
 
 
-def _preparar():
+def _preparar(pagamento: dict | None = None):
     engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
     run_migrations(engine)
     factory = sessionmaker(bind=engine, expire_on_commit=False, future=True)
@@ -100,6 +105,71 @@ def _preparar():
             sla_segundos=600,
             setor_id=SETOR,
         )
+        if pagamento is not None:
+            session.add(
+                ObrigacaoPagamentoORM(
+                    id="pagamento-f9c",
+                    tenant_id=TENANT,
+                    unidade_id=UNIDADE,
+                    pedido_id=PEDIDO,
+                    comanda_id=None,
+                    valor_previsto=Decimal("25.00"),
+                    moeda="BRL",
+                    criado_em=AGORA,
+                    versao=1,
+                    correlation_id="corr-pagamento-f9c",
+                    idempotency_key="pagamento-f9c",
+                    request_hash="hash-pagamento-f9c",
+                )
+            )
+            session.flush()
+            session.add(
+                PagamentoORM(
+                    id="pagamento-f9c",
+                    tenant_id=TENANT,
+                    unidade_id=UNIDADE,
+                    pedido_id=PEDIDO,
+                    comanda_id=None,
+                    status=pagamento["status"],
+                    metodo=pagamento["metodo"],
+                    valor_previsto=Decimal("25.00"),
+                    valor_pago=Decimal(0),
+                    valor_estornado=Decimal(0),
+                    saldo=Decimal("25.00"),
+                    moeda="BRL",
+                    recebimento_posterior=pagamento["recebimento_posterior"],
+                    provedor=None,
+                    criado_em=AGORA,
+                    atualizado_em=AGORA,
+                    versao=1,
+                    correlation_id="corr-pagamento-f9c",
+                    idempotency_key="pagamento-f9c",
+                    request_hash="hash-pagamento-f9c",
+                )
+            )
+            session.flush()
+            session.add(
+                TransacaoPagamentoORM(
+                    transacao_id="transacao-f9c",
+                    tenant_id=TENANT,
+                    unidade_id=UNIDADE,
+                    pagamento_id="pagamento-f9c",
+                    tipo="iniciacao",
+                    status="registrada",
+                    valor=Decimal("25.00"),
+                    metodo=pagamento["metodo"],
+                    provedor=None,
+                    id_externo=None,
+                    idempotency_key="transacao-f9c",
+                    request_hash="hash-transacao-f9c",
+                    occurred_at=AGORA,
+                    processada_em=AGORA,
+                    correlation_id="corr-pagamento-f9c",
+                    causation_id=None,
+                    payload_resumo=pagamento["payload"],
+                    erro_normalizado=None,
+                )
+            )
         session.commit()
 
     destino = DestinoImpressao(
@@ -191,3 +261,70 @@ def test_falha_do_spool_nao_desfaz_kds(monkeypatch) -> None:
     assert producao is not None
     assert producao.status == "aguardando"
     assert jobs == ()
+
+
+def _rotear_e_ler_ticket(factory, integracao, chave: str) -> str:
+    rotear_item_kds_v1(
+        session_factory=factory,
+        contexto=_contexto(),
+        pedido_id=PEDIDO,
+        pedido_item_id=ITEM,
+        setor_id=SETOR,
+        quantidade=Decimal(1),
+        idempotency_key=chave,
+        producao_id=f"producao-{chave}",
+        integracao_impressao=integracao,
+    )
+    with factory() as session:
+        jobs = RepositorioSpoolSQLAlchemy(session).listar(TENANT, UNIDADE)
+    assert len(jobs) == 1
+    return jobs[0].conteudo
+
+
+def test_ticket_cozinha_dinheiro_troco_pagamento_na_entrega() -> None:
+    factory, integracao = _preparar(
+        pagamento={
+            "status": "aguardando_entrega",
+            "metodo": "dinheiro",
+            "recebimento_posterior": True,
+            "payload": {
+                "momento_pagamento": "na_entrega",
+                "forma_rotulo": "dinheiro na entrega/retirada",
+                "troco_para": "100.00",
+            },
+        }
+    )
+    conteudo = _rotear_e_ler_ticket(factory, integracao, "route-dinheiro")
+    assert "PAGAMENTO NA ENTREGA: dinheiro — troco para R$ 100,00" in conteudo
+
+
+def test_ticket_cozinha_maquininha_credito_pagamento_na_entrega() -> None:
+    factory, integracao = _preparar(
+        pagamento={
+            "status": "aguardando_entrega",
+            "metodo": "cartao_credito",
+            "recebimento_posterior": True,
+            "payload": {
+                "momento_pagamento": "na_entrega",
+                "forma_rotulo": "cartão de crédito na maquininha",
+            },
+        }
+    )
+    conteudo = _rotear_e_ler_ticket(factory, integracao, "route-maquininha")
+    assert "PAGAMENTO NA ENTREGA: maquininha crédito" in conteudo
+
+
+def test_ticket_cozinha_pix_online_pendente_sem_linha_entrega() -> None:
+    factory, integracao = _preparar(
+        pagamento={
+            "status": "aguardando_pagamento",
+            "metodo": "pix",
+            "recebimento_posterior": False,
+            "payload": {
+                "momento_pagamento": "agora",
+                "forma_rotulo": "Pix agora",
+            },
+        }
+    )
+    conteudo = _rotear_e_ler_ticket(factory, integracao, "route-pix")
+    assert "PAGAMENTO NA ENTREGA" not in conteudo

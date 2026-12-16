@@ -240,9 +240,12 @@ class CheckoutAssistenteV1:
                     tenant_id=tenant_id,
                     unidade_id=unidade_id,
                     texto=(
+                        "Pagamento na entrega/retirada: "
+                        f"{carrinho.pagamento.rotulo}. "
                         "Troco solicitado para "
                         f"R$ {carrinho.pagamento.valor_para_troco:.2f}; "
                         f"estimativa R$ {troco_estimado:.2f}. "
+                        "Baixa manual no caixa/entrega. "
                         "Pagamento ainda não confirmado."
                     ),
                     criado_em=instante,

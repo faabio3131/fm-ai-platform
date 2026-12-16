@@ -6,6 +6,7 @@ persistidos e cria/deduplica o job em uma UoW própria de impressão.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from datetime import datetime, timezone
 
@@ -25,6 +26,8 @@ from core.pedidos.modelos_orm import ItemPedidoORM
 from core.seguranca.contexto import ContextoExecucao
 
 SessionFactory = Callable[[], Session]
+
+logger = logging.getLogger(__name__)
 
 
 def _agora_utc() -> datetime:
@@ -83,6 +86,12 @@ class IntegracaoImpressaoKDSV1:
 
             descricao_item = item.nome_produto
             observacao = item.observacao
+            resumo_pagamento = self._resumo_pagamento_entrega(
+                session=session,
+                tenant_id=contexto.tenant_id,
+                unidade_id=contexto.unidade_id,
+                pedido_id=producao.pedido_id,
+            )
 
         return self._aplicacao.enfileirar_item_kds(
             contexto=contexto,
@@ -91,5 +100,39 @@ class IntegracaoImpressaoKDSV1:
             idempotency_key=f"kds-route:{idempotency_key}",
             descricao_item=descricao_item,
             observacao=observacao,
+            resumo_pagamento=resumo_pagamento,
             timestamp=self._agora(),
         )
+
+    @staticmethod
+    def _resumo_pagamento_entrega(
+        *,
+        session: Session,
+        tenant_id: str,
+        unidade_id: str,
+        pedido_id: str,
+    ) -> str | None:
+        """Linha 'PAGAMENTO NA ENTREGA: ...' do ticket, sem PII.
+
+        Best-effort como o resto do spool: falha de leitura não bloqueia
+        a impressão nem o KDS, mas fica registrada em log.
+        """
+        try:
+            from application.cobranca_online import (
+                detalhes_pagamento_pedido,
+                linha_pagamento_na_entrega,
+            )
+
+            detalhes = detalhes_pagamento_pedido(
+                session=session,
+                tenant_id=tenant_id,
+                unidade_id=unidade_id,
+                pedido_id=pedido_id,
+            )
+            return linha_pagamento_na_entrega(detalhes)
+        except Exception:  # spool nunca bloqueia o KDS
+            logger.exception(
+                "impressao_kds_resumo_pagamento_falhou pedido_id=%s",
+                pedido_id,
+            )
+            return None

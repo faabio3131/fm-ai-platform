@@ -200,7 +200,9 @@ def test_dinheiro_com_troco_vira_observacao_do_pedido_canonico():
     # D4: dinheiro na entrega/retirada é recebimento posterior.
     assert comando.recebimento_posterior is True
     assert len(pedido.observacoes) == 1
+    assert "Pagamento na entrega/retirada: dinheiro" in pedido.observacoes[0].texto
     assert "Troco solicitado para R$ 100.00" in pedido.observacoes[0].texto
+    assert "Baixa manual no caixa/entrega" in pedido.observacoes[0].texto
     assert "estimativa R$ 50.00" in pedido.observacoes[0].texto
     assert "Pagamento ainda não confirmado" in pedido.observacoes[0].texto
 

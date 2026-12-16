@@ -301,3 +301,46 @@ def test_escopo_multiempresa_e_setor_sao_validados() -> None:
             timestamp=AGORA,
         )
     assert exc.value.codigo == "setor_producao_divergente"
+
+
+def test_ticket_mostra_pagamento_na_entrega_sem_pii() -> None:
+    servico, _, _, _ = _servico()
+    resultado = servico.enfileirar_item_kds(
+        contexto=_contexto(),
+        producao=_producao(),
+        setor=_setor(),
+        idempotency_key="evt-pagamento-entrega",
+        descricao_item="X-Burger",
+        observacao="sem cebola",
+        resumo_pagamento="PAGAMENTO NA ENTREGA: dinheiro — troco para R$ 100,00",
+        timestamp=AGORA,
+    )
+    assert resultado.job is not None
+    assert (
+        "PAGAMENTO NA ENTREGA: dinheiro — troco para R$ 100,00"
+        in resultado.job.conteudo
+    )
+
+
+def test_ticket_sem_resumo_nao_inventa_pagamento() -> None:
+    servico, _, _, _ = _servico()
+    resultado = _enfileirar(servico, chave="evt-sem-pagamento")
+    assert resultado.job is not None
+    assert "PAGAMENTO" not in resultado.job.conteudo
+
+
+def test_ticket_descarta_resumo_fora_do_formato_sanitizado() -> None:
+    servico, _, _, _ = _servico()
+    resultado = servico.enfileirar_item_kds(
+        contexto=_contexto(),
+        producao=_producao(),
+        setor=_setor(),
+        idempotency_key="evt-resumo-invalido",
+        descricao_item="X-Burger",
+        resumo_pagamento="Cliente Maria, Rua Teste 123, tel 11999999999",
+        timestamp=AGORA,
+    )
+    assert resultado.job is not None
+    assert "Maria" not in resultado.job.conteudo
+    assert "Rua Teste" not in resultado.job.conteudo
+    assert "11999999999" not in resultado.job.conteudo

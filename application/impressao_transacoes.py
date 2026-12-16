@@ -80,6 +80,7 @@ class AplicacaoImpressaoV1:
         idempotency_key: str,
         descricao_item: str,
         observacao: str | None = None,
+        resumo_pagamento: str | None = None,
         timestamp: datetime | None = None,
     ) -> ResultadoEnfileiramento:
         """Persiste intenção de impressão em UoW própria, separada do KDS."""
@@ -93,6 +94,7 @@ class AplicacaoImpressaoV1:
                 idempotency_key=idempotency_key,
                 descricao_item=descricao_item,
                 observacao=observacao,
+                resumo_pagamento=resumo_pagamento,
                 timestamp=instante,
             )
         )
