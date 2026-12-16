@@ -938,6 +938,29 @@ def _tentativa_cep(texto: str) -> str | None:
     return None
 
 
+def _cep_malformado(texto: str) -> str | None:
+    """Tentativa de CEP com tamanho errado, sem CEP válido na mensagem.
+
+    Quando existe, ela nunca pode ser mascarada por CEP pendente ou
+    pela sugestão anterior: o cliente tentou corrigir o CEP, então a
+    atendente avisa e pede o CEP certo antes de qualquer consulta.
+    """
+    if _cep(texto) is not None:
+        return None
+    tentativa = _tentativa_cep(texto)
+    if tentativa is not None and len(tentativa) != 8:
+        return tentativa
+    return None
+
+
+def _mensagem_cep_malformado(tentativa: str) -> str:
+    return (
+        f"Esse CEP veio com {len(tentativa)} dígitos — o CEP "
+        "tem 8 dígitos, no formato 00000-000. Confere e me "
+        "manda o CEP de novo?"
+    )
+
+
 def _mensagem_snapshot(snapshot: SnapshotOperacionalAssistente) -> str:
     rotulos = {
         "criado": "recebido pela loja",
@@ -2336,6 +2359,39 @@ class RuntimeCanalWhatsAppV1:
             # "2" é a opção Não, corrigir — nunca número do imóvel.
             if _numero_escolha(texto) == 2:
                 numero_correcao = None
+            tentativa_malformada = _cep_malformado(texto)
+            if tentativa_malformada is not None:
+                # Correção com CEP malformado nunca reusa o CEP da
+                # sugestão anterior em silêncio: avisa antes de
+                # consultar e descarta a sugestão que seria corrigida.
+                return ResultadoRuntimeAssistente(
+                    contexto=runtime.contexto,
+                    resultado=replace(
+                        runtime.resultado,
+                        estado=EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+                        mensagem=_mensagem_cep_malformado(tentativa_malformada),
+                        carrinho=replace(
+                            carrinho,
+                            endereco_solicitado=(
+                                " ".join(texto.split()) if rua_correcao else None
+                            ),
+                            endereco_cep_solicitado=None,
+                            endereco_numero_solicitado=(
+                                numero_correcao or sugestao.numero
+                            ),
+                            endereco_sugerido=None,
+                            endereco_confirmado=False,
+                            entrega=None,
+                        ),
+                        auditoria=(
+                            *runtime.resultado.auditoria,
+                            (
+                                "cep_invalido_digitos",
+                                str(len(tentativa_malformada)),
+                            ),
+                        ),
+                    ),
+                )
             tem_correcao = bool(
                 (cep_correcao and cep_correcao != sugestao.cep)
                 or (
@@ -2563,6 +2619,48 @@ class RuntimeCanalWhatsAppV1:
                             ),
                         ),
                     )
+
+            tentativa_malformada = _cep_malformado(texto)
+            if tentativa_malformada is not None:
+                # CEP malformado nunca é mascarado pelo CEP pendente
+                # de conversa anterior: avisa e pede correção antes
+                # de consultar o Maps. O número dito/pendente e a rua
+                # continuam aproveitados; o CEP antigo é descartado
+                # para não voltar em silêncio no próximo turno.
+                auditoria_malformado = tuple(
+                    (k, v)
+                    for k, v in runtime.resultado.auditoria
+                    if k not in {"cep_anotado", "endereco_salvo_ofertado"}
+                ) + (
+                    (
+                        "cep_invalido_digitos",
+                        str(len(tentativa_malformada)),
+                    ),
+                )
+                return ResultadoRuntimeAssistente(
+                    contexto=runtime.contexto,
+                    resultado=replace(
+                        runtime.resultado,
+                        estado=EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+                        mensagem=_mensagem_cep_malformado(tentativa_malformada),
+                        carrinho=replace(
+                            carrinho,
+                            endereco_solicitado=(
+                                " ".join(texto.split())
+                                if rua_texto
+                                else endereco_guardado
+                            ),
+                            endereco_cep_solicitado=None,
+                            endereco_numero_solicitado=(
+                                numero_dito or numero_pendente
+                            ),
+                            endereco_sugerido=None,
+                            endereco_confirmado=False,
+                            entrega=None,
+                        ),
+                        auditoria=auditoria_malformado,
+                    ),
+                )
 
             cep = cep_dito or cep_pendente
             numero = numero_dito or numero_pendente

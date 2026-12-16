@@ -675,3 +675,11 @@ Nenhum cliente real, trial, assinatura, billing real, usuário de homologação,
 - Cotação usa número estruturado confirmado + `place_id` (sem parser da string formatada BR do Maps); consulta só-rua inclui o número coletado.
 - Gate offline (dados fictícios): 197 testes da atendente/Evolution + 14 fitness comercial verdes; Ruff limpo nos arquivos alterados.
 - Pendência: prova real controlada autorizada pós-merge/deploy em número dedicado/tenant autorizado. Não declarar homologado antes disso.
+
+## Atendente WhatsApp — CEP malformado e log da consulta Maps (16/12/2026)
+
+- Branch `fix/cep-malformado-log-maps` sobre `production@8a5d737` (merge da PR #290), sem merge/deploy.
+- CEP malformado (ex.: 7 ou 9 dígitos) nunca é mascarado por CEP pendente de conversa anterior nem pelo CEP da sugestão em correção: a atendente avisa quantos dígitos vieram, pede o CEP certo antes de qualquer consulta, descarta o CEP antigo e preserva número/rua já informados. CEP válido divergente substitui o pendente e consulta o novo.
+- Log estruturado `consulta_endereco_maps` (JSON, sem PII): código classificado, variante da consulta (`cep_numero`/`endereco_texto`/`fallback_postal`), resultado do fallback postal, quantidade de candidatos e, por candidato, `location_type`, `partial_match`, `types`, presença de componentes e se CEP/número conferem; motivo do provedor sanitizado por allowlist. Sem CEP, número, rua, `place_id` ou coordenadas no log.
+- Critério de sugestão inalterado: único, exato, completo, sem `partial_match` e `ROOFTOP` — sem afrouxamento nesta PR.
+- Pendência: revisão/merge autorizados e prova real controlada; CI verde não é homologação.

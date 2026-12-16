@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import re
 from collections.abc import Callable
 from uuid import NAMESPACE_URL, uuid5
@@ -34,6 +36,92 @@ from infra.integracoes.fabrica_adapters import FabricaAdaptersExternos
 from infra.integracoes.repositorio_sqlalchemy import (
     RepositorioConfiguracoesExternasSQLAlchemy,
 )
+
+logger = logging.getLogger(__name__)
+
+# Motivos estáveis do provedor que podem ir ao log. Qualquer outra
+# mensagem vira só o nome da classe: texto livre do provedor pode
+# carregar endereço/CEP e nunca entra no log.
+_MOTIVOS_PROVEDOR = (
+    "BILLING_NOT_ENABLED",
+    "API_KEY_INVALID",
+    "API_NOT_AUTHORIZED",
+    "APPLICATION_RESTRICTION",
+    "REQUEST_DENIED",
+    "OVER_QUERY_LIMIT",
+    "INVALID_REQUEST",
+    "google_maps_nao_homologado_no_escopo",
+    "google_maps_configuracao_ambigua",
+)
+
+
+def _motivo_provedor(exc: BaseException) -> str:
+    mensagem = str(exc)
+    for motivo in _MOTIVOS_PROVEDOR:
+        if motivo in mensagem:
+            return motivo
+    http = re.search(r"HTTP (\d{3})", mensagem)
+    if http:
+        return f"HTTP_{http.group(1)}"
+    return type(exc).__name__
+
+
+def _resumo_candidato(candidato, *, cep: str, numero: str) -> dict:
+    """Resumo sem PII: só precisão, tipos e presença de componentes."""
+    componentes = {
+        "logradouro": candidato.logradouro,
+        "numero": candidato.numero,
+        "bairro": candidato.bairro,
+        "cidade": candidato.cidade,
+        "uf": candidato.uf,
+        "cep": candidato.cep,
+        "place_id": candidato.place_id,
+        "endereco_formatado": candidato.endereco_formatado,
+    }
+    return {
+        "location_type": getattr(candidato, "tipo_localizacao", None),
+        "partial_match": bool(getattr(candidato, "parcial", False)),
+        "types": [str(tipo) for tipo in getattr(candidato, "tipos", ()) or ()],
+        "componentes": {
+            nome: bool(str(valor or "").strip())
+            for nome, valor in componentes.items()
+        },
+        "cep_confere": bool(
+            candidato.cep and cep_normalizado(candidato.cep) == cep
+        ),
+        "numero_confere": (
+            _numero_normalizado(candidato.numero) == _numero_normalizado(numero)
+        ),
+    }
+
+
+def _log_consulta_endereco(
+    *,
+    codigo: str,
+    variante: str,
+    fallback_postal: str,
+    candidatos=(),
+    cep: str = "",
+    numero: str = "",
+    motivo_provedor: str | None = None,
+) -> None:
+    """Log estruturado da consulta, sem CEP, número, rua ou place_id."""
+    registro = {
+        "codigo": codigo,
+        "variante": variante,
+        "fallback_postal": fallback_postal,
+        "quantidade_candidatos": len(candidatos),
+        "candidatos": [
+            _resumo_candidato(candidato, cep=cep, numero=numero)
+            for candidato in candidatos
+        ],
+    }
+    if motivo_provedor:
+        registro["motivo_provedor"] = motivo_provedor
+    logger.info(
+        "consulta_endereco_maps %s",
+        json.dumps(registro, ensure_ascii=False, sort_keys=True),
+    )
 
 
 def _configuracao_maps_id(
@@ -220,7 +308,14 @@ class ConsultorEnderecoEntregaGoogleMaps:
     ) -> EnderecoSugeridoAtendimento:
         cep_limpo = cep_normalizado(cep)
         numero_limpo = " ".join(str(numero).split()).strip()
+        variante = "endereco_texto" if endereco_texto else "cep_numero"
+        fallback_postal = "nao_aplicavel" if endereco_texto else "nao_usado"
         if len(cep_limpo) != 8 or not numero_limpo:
+            _log_consulta_endereco(
+                codigo="endereco_entrega_incompleto",
+                variante=variante,
+                fallback_postal=fallback_postal,
+            )
             raise ErroAssistenteAtendimento("endereco_entrega_incompleto")
         cep_formatado = f"{cep_limpo[:5]}-{cep_limpo[5:]}"
         try:
@@ -230,6 +325,12 @@ class ConsultorEnderecoEntregaGoogleMaps:
                 contexto=contexto,
             )
         except Exception as exc:
+            _log_consulta_endereco(
+                codigo="endereco_maps_indisponivel",
+                variante=variante,
+                fallback_postal=fallback_postal,
+                motivo_provedor=_motivo_provedor(exc),
+            )
             raise ErroAssistenteAtendimento("endereco_maps_indisponivel") from exc
 
         consultas: list[str] = []
@@ -254,18 +355,44 @@ class ConsultorEnderecoEntregaGoogleMaps:
 
         todos_candidatos: list = []
         for indice, consulta in enumerate(consultas):
+            variante_atual = variante if indice == 0 else "fallback_postal"
             try:
                 candidatos = maps.geocodificar_candidatos(consulta)
             except Exception as exc:
+                _log_consulta_endereco(
+                    codigo="endereco_maps_indisponivel",
+                    variante=variante_atual,
+                    fallback_postal=fallback_postal,
+                    candidatos=todos_candidatos,
+                    cep=cep_limpo,
+                    numero=numero_limpo,
+                    motivo_provedor=_motivo_provedor(exc),
+                )
                 raise ErroAssistenteAtendimento("endereco_maps_indisponivel") from exc
             todos_candidatos.extend(candidatos)
             compativeis = _compativeis_unicos(
                 candidatos, cep=cep_limpo, numero=numero_limpo
             )
             if len(compativeis) > 1:
+                _log_consulta_endereco(
+                    codigo="endereco_maps_ambiguo",
+                    variante=variante_atual,
+                    fallback_postal=fallback_postal,
+                    candidatos=todos_candidatos,
+                    cep=cep_limpo,
+                    numero=numero_limpo,
+                )
                 raise ErroAssistenteAtendimento("endereco_maps_ambiguo")
             if len(compativeis) == 1:
                 candidato = compativeis[0]
+                _log_consulta_endereco(
+                    codigo="sugestao_unica",
+                    variante=variante_atual,
+                    fallback_postal=fallback_postal,
+                    candidatos=todos_candidatos,
+                    cep=cep_limpo,
+                    numero=numero_limpo,
+                )
                 return EnderecoSugeridoAtendimento(
                     tenant_id=contexto.tenant_id,
                     unidade_id=contexto.unidade_id,
@@ -286,19 +413,32 @@ class ConsultorEnderecoEntregaGoogleMaps:
                     postal = self._consulta_postal(cep_limpo)
                 except Exception:  # noqa: BLE001 - ajuda postal é opcional
                     postal = None
+                    fallback_postal = "erro"
                 if postal and postal.get("logradouro"):
+                    fallback_postal = "ok_logradouro"
                     consultas.append(
                         f"{postal['logradouro']}, {numero_limpo}, "
                         f"{postal.get('bairro') or ''}, "
                         f"{postal.get('localidade') or ''}/"
                         f"{postal.get('uf') or ''}, CEP {cep_formatado}, Brasil"
                     )
+                elif fallback_postal != "erro":
+                    # ViaCEP sem logradouro (CEP de localidade),
+                    # timeout e erro chegam aqui como None.
+                    fallback_postal = "sem_logradouro_ou_indisponivel"
 
-        raise ErroAssistenteAtendimento(
-            _classificar_sem_compativel(
-                todos_candidatos, cep=cep_limpo, numero=numero_limpo
-            )
+        codigo = _classificar_sem_compativel(
+            todos_candidatos, cep=cep_limpo, numero=numero_limpo
         )
+        _log_consulta_endereco(
+            codigo=codigo,
+            variante="fallback_postal" if len(consultas) > 1 else variante,
+            fallback_postal=fallback_postal,
+            candidatos=todos_candidatos,
+            cep=cep_limpo,
+            numero=numero_limpo,
+        )
+        raise ErroAssistenteAtendimento(codigo)
 
 
 class CotadorEntregaAssistenteGoogleMaps:
