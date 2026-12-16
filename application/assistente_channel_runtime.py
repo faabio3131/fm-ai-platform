@@ -735,6 +735,11 @@ def _mensagem_snapshot(snapshot: SnapshotOperacionalAssistente) -> str:
             )
     if snapshot.entrega_status is not None:
         partes.append(f"Entrega: {rotulo(snapshot.entrega_status)}.")
+    if snapshot.pedido_status not in {"entregue", "cancelado"}:
+        # Status canônico, sem ETA inventado: prazo só com fonte operacional.
+        partes.append(
+            "Não vou estimar prazo novo sem uma fonte operacional que o confirme."
+        )
     partes.append("Quer fazer um novo pedido? É só me dizer o que você quer.")
     return " ".join(partes)
 
