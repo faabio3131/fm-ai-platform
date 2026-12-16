@@ -8,9 +8,9 @@ from sqlalchemy.orm import Session
 
 from core.central_pedidos import CentralPedidosSQLAlchemy, FiltroCentralPedidos
 from core.central_pedidos.servicos import ServicoComandosCentral
-from core.estados.maquinas import ErroTransicao
 from core.dominio.enums import CanalAtendimento, PedidoStatus
 from core.dominio.ids import PedidoId, TenantId, UnidadeId
+from core.estados.maquinas import ErroTransicao
 from core.pagamentos.modelos_orm import (
     ObrigacaoPagamentoORM,
     PagamentoORM,
@@ -266,6 +266,46 @@ def test_multiplos_pagamentos_somam_obrigacoes_e_exigem_todos_pagos(session):
         contexto(), FiltroCentralPedidos(situacao_financeira="parcial")
     )
     assert [item.pedido_id for item in pagina_parciais.itens] == ["misto-parcial"]
+
+
+def test_troca_de_forma_cancelada_nao_soma_previsto_nem_vira_parcial(session):
+    # Troca de forma de pagamento: obrigação antiga cancelada (R$ 50) e
+    # nova obrigação paga integralmente (R$ 50). O previsto é só o vigente.
+    salvar(session, "troca-pago")
+    pagamento(
+        session,
+        "troca-pago",
+        status="cancelado",
+        previsto=Decimal("50.00"),
+        pagamento_id="pay-troca-pago-antigo",
+    )
+    pagamento(
+        session,
+        "troca-pago",
+        status="pago",
+        pago=Decimal("50.00"),
+        previsto=Decimal("50.00"),
+        pagamento_id="pay-troca-pago-novo",
+    )
+
+    central = CentralPedidosSQLAlchemy(session, agora=lambda: AGORA)
+    detalhe = central.detalhar(contexto(), "troca-pago")
+    assert detalhe is not None
+    assert detalhe.financeiro.valor_previsto == Decimal("50.00")
+    assert detalhe.financeiro.valor_pago == Decimal("50.00")
+    assert detalhe.financeiro.situacao == "confirmado"
+    assert all(
+        alerta.codigo != "PAGAMENTO_PENDENTE" for alerta in detalhe.alertas
+    )
+
+    pagina_confirmados = central.listar(
+        contexto(), FiltroCentralPedidos(situacao_financeira="confirmado")
+    )
+    assert [item.pedido_id for item in pagina_confirmados.itens] == ["troca-pago"]
+    pagina_parciais = central.listar(
+        contexto(), FiltroCentralPedidos(situacao_financeira="parcial")
+    )
+    assert pagina_parciais.itens == ()
 
 
 def test_somente_alertas_pagina_o_conjunto_derivado_e_total_correto(session):

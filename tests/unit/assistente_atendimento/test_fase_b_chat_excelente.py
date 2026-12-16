@@ -232,6 +232,8 @@ def test_t16_status_linguagem_de_cliente_e_cade():
     assert (
         "em preparo na cozinha" in msg and "KDS" not in msg and "em_preparo" not in msg
     )
+    # Disclaimer honesto: status canônico sem inventar ETA.
+    assert "Não vou estimar prazo novo" in msg
 
 
 def test_t16_cade_sem_pedido_responde_honesto():

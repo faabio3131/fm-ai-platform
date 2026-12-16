@@ -139,8 +139,11 @@ class CentralPedidosSQLAlchemy:
                 (_decimal(p.valor_pago) - _decimal(p.valor_estornado) for p in ps),
                 Decimal(),
             )
+            # Obrigação cancelada (ex.: troca de forma de pagamento) não é
+            # recebível: o previsto soma só as vigentes, senão troca + pago
+            # integral aparece como "parcial" contra o dobro do valor.
             previsto = sum(
-                (_decimal(p.valor_previsto) for p in ps),
+                (_decimal(p.valor_previsto) for p in ps if p.status != "cancelado"),
                 Decimal(),
             )
             vigentes = [p for p in ps if p.status != "cancelado"] or ps
@@ -335,6 +338,12 @@ class CentralPedidosSQLAlchemy:
             PagamentoORM.pedido_id == PedidoORM.id,
         )
         tem_pagamento = exists(select(PagamentoORM.id).where(pagamento_escopo))
+        # Vigente = não cancelada; obrigação cancelada na troca de forma de
+        # pagamento não entra no previsto nem bloqueia o "confirmado".
+        pagamento_vigente = and_(
+            pagamento_escopo, PagamentoORM.status != "cancelado"
+        )
+        tem_vigente = exists(select(PagamentoORM.id).where(pagamento_vigente))
         valor_pago = (
             select(
                 func.coalesce(
@@ -348,17 +357,17 @@ class CentralPedidosSQLAlchemy:
         )
         valor_previsto = (
             select(func.coalesce(func.sum(PagamentoORM.valor_previsto), 0))
-            .where(pagamento_escopo)
+            .where(pagamento_vigente)
             .correlate(PedidoORM)
             .scalar_subquery()
         )
         tem_nao_pago = exists(
             select(PagamentoORM.id).where(
-                pagamento_escopo, PagamentoORM.status != "pago"
+                pagamento_vigente, PagamentoORM.status != "pago"
             )
         )
         confirmado = and_(
-            tem_pagamento,
+            tem_vigente,
             not_(tem_nao_pago),
             valor_pago >= valor_previsto,
         )
