@@ -20,6 +20,10 @@ import {
   salvarIntegracao,
   executarHealthcheck,
   homologarIntegracao,
+  gerarQrEvolution,
+  verificarEstadoEvolution,
+  desconectarEvolution,
+  EvolutionConexaoResponse,
   Integracao,
   ConfiguracaoSalva,
   IntegracoesPutRequest,
@@ -88,6 +92,33 @@ function IntegracaoDetailDialog({
     credenciais: {},
   });
   const [versao, setVersao] = useState(integracao.configuracao?.versao || 0);
+  const [evolutionBusy, setEvolutionBusy] = useState(false);
+  const [evolutionConexao, setEvolutionConexao] = useState<EvolutionConexaoResponse | null>(null);
+  const [evolutionError, setEvolutionError] = useState('');
+
+  const configId = integracao.catalogo.servico + '--' + integracao.catalogo.provedor;
+  const ehEvolution =
+    integracao.catalogo.servico === 'mensageria.whatsapp' &&
+    integracao.catalogo.provedor === 'evolution';
+
+  const handleEvolution = async (
+    acao: (id: string) => Promise<EvolutionConexaoResponse>,
+  ) => {
+    setEvolutionBusy(true);
+    setEvolutionError('');
+    try {
+      setEvolutionConexao(await acao(configId));
+    } catch (err: unknown) {
+      setEvolutionError(
+        mensagemErroIntegracao(
+          err,
+          'Não foi possível falar com a Evolution. Revise a configuração salva ou tente novamente.',
+        ),
+      );
+    } finally {
+      setEvolutionBusy(false);
+    }
+  };
 
   const handleParametroChange = (nome: string, valor: string) => {
     setFormData((prev) => ({
@@ -405,6 +436,95 @@ function IntegracaoDetailDialog({
                   ))}
                 </div>
               </div>
+
+
+              {ehEvolution && (
+                <>
+                  <hr className="border-border" />
+                  <div className="space-y-3">
+                    <Label className="block text-sm font-medium">
+                      Conexão do WhatsApp por QR Code
+                    </Label>
+                    <p className="text-sm text-muted-foreground">
+                      Gere o QR Code e leia com o celular do número dedicado desta
+                      unidade. A sessão nunca é compartilhada com outro cliente.
+                    </p>
+                    {!configuracaoSalva || !configuracaoHabilitada ? (
+                      <p role="status" className="rounded-lg border border-amber-400/30 bg-amber-500/10 p-3 text-sm text-amber-200">
+                        Salve a configuração acima (base_url, webhook_url, API Key e
+                        webhook_token) com a integração habilitada antes de gerar o QR Code.
+                      </p>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={evolutionBusy}
+                            onClick={() => handleEvolution(gerarQrEvolution)}
+                          >
+                            {evolutionBusy ? 'Aguarde...' : 'Gerar / renovar QR'}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={evolutionBusy}
+                            onClick={() => handleEvolution(verificarEstadoEvolution)}
+                          >
+                            Verificar conexão
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={evolutionBusy}
+                            onClick={() => handleEvolution(desconectarEvolution)}
+                          >
+                            Desconectar
+                          </Button>
+                        </div>
+                        {evolutionError && (
+                          <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+                            {evolutionError}
+                          </p>
+                        )}
+                        {evolutionConexao?.estado === 'conectado' && (
+                          <p role="status" className="rounded-lg border border-emerald-400/20 bg-emerald-500/10 p-3 text-sm text-emerald-300">
+                            WhatsApp conectado e verificado nesta unidade.
+                          </p>
+                        )}
+                        {evolutionConexao?.estado === 'desconectado' && (
+                          <p role="status" className="text-sm text-muted-foreground">
+                            Sessão desconectada. Gere um novo QR Code para conectar.
+                          </p>
+                        )}
+                        {evolutionConexao?.estado === 'pendente' && evolutionConexao.qr_code && (
+                          <div className="space-y-2">
+                            <p role="status" className="text-sm text-muted-foreground">
+                              Conexão pendente. Leia o QR Code com o WhatsApp do número
+                              dedicado e depois clique em Verificar conexão.
+                            </p>
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={evolutionConexao.qr_code}
+                              alt="QR Code para conectar o WhatsApp desta unidade"
+                              width={256}
+                              height={256}
+                              className="rounded-lg border bg-white p-2"
+                            />
+                          </div>
+                        )}
+                        {evolutionConexao?.estado === 'pendente' && !evolutionConexao.qr_code && (
+                          <p role="status" className="text-sm text-muted-foreground">
+                            Conexão pendente. Gere o QR Code para ler com o celular.
+                          </p>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
 
               <div className="flex gap-3 pt-4 border-t">
                 <Button onClick={handleSave} disabled={saving} className="flex-1">
