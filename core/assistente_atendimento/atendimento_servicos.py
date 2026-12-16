@@ -457,6 +457,13 @@ def _estado_operacional(
     if (
         carrinho.modalidade is ModalidadePedidoAtendimento.ENTREGA
         and carrinho.entrega is None
+        and carrinho.endereco_sugerido is not None
+        and not carrinho.endereco_confirmado
+    ):
+        return EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
+    if (
+        carrinho.modalidade is ModalidadePedidoAtendimento.ENTREGA
+        and carrinho.entrega is None
     ):
         return EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
     if carrinho.pagamento is None:
@@ -495,16 +502,33 @@ def _mensagem_operacional(
             "Você prefere:\n1. Retirada\n2. Entrega\n"
             "Responda com o número ou o nome da opção."
         )
+    if estado is EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA:
+        sugestao = carrinho.endereco_sugerido
+        if sugestao is not None:
+            return (
+                f"Encontrei: {sugestao.rotulo_confirmacao}. "
+                "É esse o endereço de entrega?\n"
+                "1. Sim, confirmar\n"
+                "2. Não, corrigir"
+            )
     if estado is EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA:
+        if carrinho.endereco_cep_solicitado and not carrinho.endereco_numero_solicitado:
+            return (
+                f"Anotei o CEP {carrinho.endereco_cep_solicitado}. "
+                "Qual é o número do imóvel?"
+            )
+        if carrinho.endereco_numero_solicitado and not carrinho.endereco_cep_solicitado:
+            return f"Anotei o número {carrinho.endereco_numero_solicitado}. Qual é o CEP?"
         if carrinho.endereco_solicitado:
             return (
                 f"Anotei o endereço: {carrinho.endereco_solicitado}. "
-                "Só falta o CEP para eu calcular a taxa de entrega. "
+                "Só falta o CEP para eu confirmar o endereço e "
+                "calcular a taxa de entrega. "
                 "Qual é o CEP?"
             )
         return (
-            "Para entrega, me passa o endereço completo com CEP "
-            "(rua, número, bairro e CEP) para eu calcular a taxa."
+            "Para entrega, me passa o CEP e o número do imóvel. "
+            "Pode mandar os dois juntos ou um de cada vez."
         )
     if estado is EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO:
         if etapa_pagamento == "na_entrega":
@@ -565,6 +589,9 @@ def _proxima_etapa(
     """
     opcoes = opcoes or OpcoesPagamentoAtendimento()
     estado = _estado_operacional(carrinho, opcoes)
+    if estado is EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA:
+        # Um "sim" pertence à confirmação do endereço, nunca à oferta.
+        return estado, _mensagem_operacional(carrinho, opcoes, etapa_pagamento), auditoria
     if sugestao is not None and ("oferta", "oferecida") not in auditoria:
         return (
             EstadoAtendimento.AGUARDANDO_RESPOSTA_OFERTA,
@@ -1274,6 +1301,9 @@ class ServicoAssistenteAtendimento:
             carrinho,
             entrega=cotacao,
             pagamento=pagamento,
+            endereco_cep_solicitado=cotacao.cep,
+            endereco_sugerido=None,
+            endereco_confirmado=True,
             fingerprint=_fingerprint(
                 tenant_id=carrinho.tenant_id,
                 unidade_id=carrinho.unidade_id,

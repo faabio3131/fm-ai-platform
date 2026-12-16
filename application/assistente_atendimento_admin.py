@@ -125,10 +125,20 @@ def _estado_runtime_devolvido(state):
         estado, mensagem = (EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA.value,
             ("Voltei! Você prefere:\n1. Retirada\n2. Entrega\n"
             "Responda com o número ou o nome da opção."))
+    elif (carrinho.get("modalidade") == ModalidadePedidoAtendimento.ENTREGA.value
+          and not carrinho.get("entrega") and carrinho.get("endereco_sugerido")
+          and not carrinho.get("endereco_confirmado")):
+        sugerido = carrinho["endereco_sugerido"]
+        estado, mensagem = (
+            EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA.value,
+            ("Voltei! Encontrei: "
+             f"{sugerido.get('logradouro')}, {sugerido.get('numero')}, "
+             f"{sugerido.get('bairro')}, {sugerido.get('cidade')}/"
+             f"{sugerido.get('uf')}. É esse o endereço de entrega?\n"
+             "1. Sim, confirmar\n2. Não, corrigir"))
     elif carrinho.get("modalidade") == ModalidadePedidoAtendimento.ENTREGA.value and not carrinho.get("entrega"):
         estado, mensagem = (EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA.value,
-            ("Voltei! Para entrega, me passa o endereço completo com CEP "
-            "(rua, número, bairro e CEP) para eu calcular a taxa."))
+            ("Voltei! Para entrega, me passa o CEP e o número do imóvel."))
     elif not carrinho.get("pagamento"):
         estado, mensagem = (EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO.value,
             ("Voltei! Como você prefere pagar?\n1. Pix\n2. cartão de crédito\n"

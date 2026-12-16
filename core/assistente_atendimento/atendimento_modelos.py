@@ -22,6 +22,7 @@ class EstadoAtendimento(StrEnum):
     AGUARDANDO_RESPOSTA_OFERTA = "aguardando_resposta_oferta"
     AGUARDANDO_MODALIDADE_ENTREGA = "aguardando_modalidade_entrega"
     AGUARDANDO_ENDERECO_ENTREGA = "aguardando_endereco_entrega"
+    AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA = "aguardando_confirmacao_endereco_entrega"
     AGUARDANDO_FORMA_PAGAMENTO = "aguardando_forma_pagamento"
     AGUARDANDO_DADOS_PAGADOR = "aguardando_dados_pagador"
     AGUARDANDO_CONFIRMACAO_CLIENTE = "aguardando_confirmacao_cliente"
@@ -234,6 +235,61 @@ class CotacaoEntregaAtendimento:
 
 
 @dataclass(frozen=True)
+class EnderecoSugeridoAtendimento:
+    """Sugestão do Maps aguardando aceite explícito do cliente.
+
+    Não é endereço validado, não autoriza cotação e não pode ser salva
+    como endereço do cliente. O escopo tenant/unidade faz parte do
+    contrato para impedir reaproveitamento entre lojas/unidades.
+    """
+
+    tenant_id: str
+    unidade_id: str
+    cep: str
+    numero: str
+    logradouro: str
+    bairro: str
+    cidade: str
+    uf: str
+    endereco_formatado: str
+    place_id: str
+    # Vínculo do aceite: conversa + versão do carrinho em que a
+    # sugestão foi apresentada. Correção gera nova versão e invalida
+    # um "sim" destinado à sugestão anterior.
+    conversa_id: str = ""
+    carrinho_fingerprint: str = ""
+    versao: str = ""
+
+    def __post_init__(self) -> None:
+        cep = "".join(ch for ch in self.cep if ch.isdigit())
+        numero = " ".join(str(self.numero).split()).strip()
+        campos = (
+            self.tenant_id,
+            self.unidade_id,
+            numero,
+            self.logradouro,
+            self.bairro,
+            self.cidade,
+            self.uf,
+            self.endereco_formatado,
+            self.place_id,
+        )
+        if len(cep) != 8 or any(not str(valor).strip() for valor in campos):
+            raise ValueError("endereco_sugerido_atendimento_invalido")
+        if len(self.uf.strip()) != 2:
+            raise ValueError("endereco_sugerido_atendimento_invalido")
+        object.__setattr__(self, "cep", cep)
+        object.__setattr__(self, "numero", numero)
+        object.__setattr__(self, "uf", self.uf.strip().upper())
+
+    @property
+    def rotulo_confirmacao(self) -> str:
+        return (
+            f"{self.logradouro}, {self.numero}, {self.bairro}, {self.cidade}/{self.uf}"
+        )
+
+
+@dataclass(frozen=True)
 class PreferenciaPagamentoAtendimento:
     metodo: MetodoPagamento
     valor_para_troco: Decimal | None = None
@@ -247,8 +303,7 @@ class PreferenciaPagamentoAtendimento:
             # preferência "agora"; dinheiro/débito/na-entrega, na entrega.
             momento = (
                 MomentoPagamentoAtendimento.AGORA
-                if self.metodo
-                in {MetodoPagamento.PIX, MetodoPagamento.CARTAO_CREDITO}
+                if self.metodo in {MetodoPagamento.PIX, MetodoPagamento.CARTAO_CREDITO}
                 else MomentoPagamentoAtendimento.NA_ENTREGA
             )
             object.__setattr__(self, "momento", momento)
@@ -312,12 +367,33 @@ class CarrinhoAtendimento:
     entrega: CotacaoEntregaAtendimento | None = None
     pagamento: PreferenciaPagamentoAtendimento | None = None
     cliente_nome: str | None = None
+    endereco_cep_solicitado: str | None = None
+    endereco_numero_solicitado: str | None = None
+    endereco_sugerido: EnderecoSugeridoAtendimento | None = None
+    endereco_confirmado: bool = False
 
     def __post_init__(self) -> None:
+        if self.endereco_cep_solicitado is not None:
+            cep = "".join(ch for ch in self.endereco_cep_solicitado if ch.isdigit())
+            if len(cep) != 8:
+                raise ValueError("cep_solicitado_atendimento_invalido")
+            object.__setattr__(self, "endereco_cep_solicitado", cep)
+        if self.endereco_numero_solicitado is not None:
+            numero = " ".join(str(self.endereco_numero_solicitado).split()).strip()
+            if not numero:
+                raise ValueError("numero_solicitado_atendimento_invalido")
+            object.__setattr__(self, "endereco_numero_solicitado", numero)
+        if self.endereco_sugerido is not None and (
+            self.endereco_sugerido.tenant_id != self.tenant_id
+            or self.endereco_sugerido.unidade_id != self.unidade_id
+        ):
+            raise ValueError("endereco_sugerido_fora_do_escopo")
         if self.modalidade is ModalidadePedidoAtendimento.ENTREGA:
             return
         if self.entrega is not None:
             raise ValueError("cotacao_sem_modalidade_entrega")
+        if self.endereco_sugerido is not None:
+            raise ValueError("endereco_sugerido_sem_modalidade_entrega")
 
     @property
     def subtotal(self) -> Decimal:
@@ -369,6 +445,7 @@ class ResultadoCheckoutAssistente:
 @dataclass(frozen=True)
 class SugestaoProdutoAtendimento:
     """Oferta informativa, sem autoridade para modificar o carrinho."""
+
     produto_id: str
     nome: str
     preco: Decimal

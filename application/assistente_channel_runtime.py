@@ -35,6 +35,7 @@ from core.assistente_atendimento.atendimento_modelos import (
     CarrinhoAtendimento,
     CobrancaOnlineAtendimento,
     CotacaoEntregaAtendimento,
+    EnderecoSugeridoAtendimento,
     EstadoAtendimento,
     ItemCarrinhoAtendimento,
     ModalidadePedidoAtendimento,
@@ -216,6 +217,30 @@ def _serializar_carrinho(carrinho: CarrinhoAtendimento | None):
         "fingerprint": carrinho.fingerprint,
         "modalidade": carrinho.modalidade.value,
         "endereco_solicitado": carrinho.endereco_solicitado,
+        "endereco_cep_solicitado": carrinho.endereco_cep_solicitado,
+        "endereco_numero_solicitado": carrinho.endereco_numero_solicitado,
+        "endereco_sugerido": (
+            {
+                "tenant_id": carrinho.endereco_sugerido.tenant_id,
+                "unidade_id": carrinho.endereco_sugerido.unidade_id,
+                "cep": carrinho.endereco_sugerido.cep,
+                "numero": carrinho.endereco_sugerido.numero,
+                "logradouro": carrinho.endereco_sugerido.logradouro,
+                "bairro": carrinho.endereco_sugerido.bairro,
+                "cidade": carrinho.endereco_sugerido.cidade,
+                "uf": carrinho.endereco_sugerido.uf,
+                "endereco_formatado": (carrinho.endereco_sugerido.endereco_formatado),
+                "place_id": carrinho.endereco_sugerido.place_id,
+                "conversa_id": carrinho.endereco_sugerido.conversa_id,
+                "carrinho_fingerprint": (
+                    carrinho.endereco_sugerido.carrinho_fingerprint
+                ),
+                "versao": carrinho.endereco_sugerido.versao,
+            }
+            if carrinho.endereco_sugerido is not None
+            else None
+        ),
+        "endereco_confirmado": carrinho.endereco_confirmado,
         "entrega": entrega,
         "pagamento": pagamento,
         "cliente_nome": carrinho.cliente_nome,
@@ -272,6 +297,38 @@ def _desserializar_carrinho(payload) -> CarrinhoAtendimento | None:
             )
         except ValueError:
             pagamento = None
+    sugerido_payload = payload.get("endereco_sugerido")
+    endereco_sugerido = None
+    if isinstance(sugerido_payload, dict):
+        try:
+            endereco_sugerido = EnderecoSugeridoAtendimento(
+                tenant_id=str(sugerido_payload.get("tenant_id") or ""),
+                unidade_id=str(sugerido_payload.get("unidade_id") or ""),
+                cep=str(sugerido_payload.get("cep") or ""),
+                numero=str(sugerido_payload.get("numero") or ""),
+                logradouro=str(sugerido_payload.get("logradouro") or ""),
+                bairro=str(sugerido_payload.get("bairro") or ""),
+                cidade=str(sugerido_payload.get("cidade") or ""),
+                uf=str(sugerido_payload.get("uf") or ""),
+                endereco_formatado=str(
+                    sugerido_payload.get("endereco_formatado") or ""
+                ),
+                place_id=str(sugerido_payload.get("place_id") or ""),
+                conversa_id=str(sugerido_payload.get("conversa_id") or ""),
+                carrinho_fingerprint=str(
+                    sugerido_payload.get("carrinho_fingerprint") or ""
+                ),
+                versao=str(sugerido_payload.get("versao") or ""),
+            )
+            if endereco_sugerido.tenant_id != str(
+                payload["tenant_id"]
+            ) or endereco_sugerido.unidade_id != str(payload["unidade_id"]):
+                endereco_sugerido = None
+        except ValueError:
+            endereco_sugerido = None
+    cep_solicitado = payload.get("endereco_cep_solicitado")
+    if cep_solicitado is not None and len(re.sub(r"\D", "", str(cep_solicitado))) != 8:
+        cep_solicitado = None
     return CarrinhoAtendimento(
         tenant_id=str(payload["tenant_id"]),
         unidade_id=str(payload["unidade_id"]),
@@ -296,6 +353,14 @@ def _desserializar_carrinho(payload) -> CarrinhoAtendimento | None:
         ),
         entrega=entrega,
         pagamento=pagamento,
+        endereco_cep_solicitado=(str(cep_solicitado) if cep_solicitado else None),
+        endereco_numero_solicitado=(
+            str(payload["endereco_numero_solicitado"])
+            if payload.get("endereco_numero_solicitado")
+            else None
+        ),
+        endereco_sugerido=endereco_sugerido,
+        endereco_confirmado=bool(payload.get("endereco_confirmado", False)),
         cliente_nome=(
             str(payload["cliente_nome"]) if payload.get("cliente_nome") else None
         ),
@@ -410,7 +475,8 @@ def _serializar_runtime(runtime: ResultadoRuntimeAssistente) -> dict[str, object
                     "tipo": resultado.sugestao.tipo,
                     "substitui_produto_id": resultado.sugestao.substitui_produto_id,
                 }
-                if resultado.sugestao is not None else None
+                if resultado.sugestao is not None
+                else None
             ),
             "auditoria": list(resultado.auditoria),
         },
@@ -541,8 +607,6 @@ def _modalidade(texto: str) -> ModalidadePedidoAtendimento | None:
     )
 
 
-
-
 def _troco_para(texto: str) -> Decimal | None:
     match = re.search(
         r"troco(?:\s+para)?\s+(?:r\$\s*)?(\d+(?:[.,]\d{1,2})?)",
@@ -584,9 +648,15 @@ def _escolha_pagamento_texto(
         return (MetodoPagamento.PIX, agora)
     if any(
         termo in normalizado
-        for termo in ("cartão agora", "cartao agora", "pagar pelo link",
-                      "link de pagamento", "link seguro", "pagar online",
-                      "pagar agora")
+        for termo in (
+            "cartão agora",
+            "cartao agora",
+            "pagar pelo link",
+            "link de pagamento",
+            "link seguro",
+            "pagar online",
+            "pagar agora",
+        )
     ):
         return (MetodoPagamento.CARTAO_CREDITO, agora)
     if "maquininha" in normalizado or "maquininha" in normalizado:
@@ -601,9 +671,15 @@ def _escolha_pagamento_texto(
         return (MetodoPagamento.CARTAO_CREDITO, na_entrega)
     if any(
         termo in normalizado
-        for termo in ("na entrega", "na retirada", "pagar na entrega",
-                      "pago na entrega", "pagamento na entrega",
-                      "quando chegar", "na hora da entrega")
+        for termo in (
+            "na entrega",
+            "na retirada",
+            "pagar na entrega",
+            "pago na entrega",
+            "pagamento na entrega",
+            "quando chegar",
+            "na hora da entrega",
+        )
     ):
         return OPCAO_NA_ENTREGA
     if "cartão" in normalizado or "cartao" in normalizado:
@@ -652,9 +728,17 @@ def _pede_tentar_novo(texto: str) -> bool:
     normalizado = " ".join(texto.casefold().strip().split())
     return any(
         termo in normalizado
-        for termo in ("tentar de novo", "tenta de novo", "gerar de novo",
-                      "nova cobrança", "nova cobranca", "reenvia",
-                      "manda de novo", "outra cobrança", "outra cobranca")
+        for termo in (
+            "tentar de novo",
+            "tenta de novo",
+            "gerar de novo",
+            "nova cobrança",
+            "nova cobranca",
+            "reenvia",
+            "manda de novo",
+            "outra cobrança",
+            "outra cobranca",
+        )
     )
 
 
@@ -662,8 +746,15 @@ def _ja_paguei(texto: str) -> bool:
     normalizado = " ".join(texto.casefold().strip().split())
     return any(
         termo in normalizado
-        for termo in ("já paguei", "ja paguei", "paguei", "pagamento feito",
-                      "fiz o pix", "pix feito", "comprovante")
+        for termo in (
+            "já paguei",
+            "ja paguei",
+            "paguei",
+            "pagamento feito",
+            "fiz o pix",
+            "pix feito",
+            "comprovante",
+        )
     )
 
 
@@ -687,11 +778,137 @@ def _cep(texto: str) -> str | None:
     return distintos[0]
 
 
+def _versao_sugestao_endereco(sugestao, *, conversa_id: str, fingerprint: str) -> str:
+    bruto = (
+        f"{sugestao.tenant_id}|{sugestao.unidade_id}|{conversa_id}|"
+        f"{fingerprint}|{sugestao.cep}|{sugestao.numero.casefold()}|"
+        f"{sugestao.place_id}"
+    )
+    return hashlib.sha256(bruto.encode("utf-8")).hexdigest()
+
+
+def _normalizar_texto_curto(texto: str) -> str:
+    return " ".join(texto.casefold().strip().strip(".!").split())
+
+
+def _confirma_endereco(texto: str) -> bool:
+    normalizado = _normalizar_texto_curto(texto)
+    return normalizado in {
+        "sim",
+        "sim confirmar",
+        "sim, confirmar",
+        "confirmo",
+        "confirmado",
+        "pode confirmar",
+        "é esse mesmo",
+        "e esse mesmo",
+        "é esse",
+        "e esse",
+        "está correto",
+        "esta correto",
+        "correto",
+        "pode seguir",
+        "pode continuar",
+        "continuar",
+    }
+
+
+def _recusa_endereco(texto: str) -> bool:
+    normalizado = _normalizar_texto_curto(texto)
+    return normalizado in {
+        "não",
+        "nao",
+        "não corrigir",
+        "nao corrigir",
+        "não, corrigir",
+        "nao, corrigir",
+        "corrigir",
+        "está errado",
+        "esta errado",
+        "não é esse",
+        "nao e esse",
+        "outro endereço",
+        "outro endereco",
+    }
+
+
+def _numero_imovel(texto: str, *, cep: str | None = None) -> str | None:
+    """Extrai número do imóvel sem confundir CEP nem opção de lista."""
+    limpo = texto.strip()
+    sem_cep = limpo
+    if cep:
+        sem_cep = re.sub(
+            rf"(?<!\d){cep[:5]}[-\s]?{cep[5:]}(?!\d)",
+            " ",
+            sem_cep,
+        )
+    else:
+        sem_cep = re.sub(r"(?<!\d)\d{5}[-\s]?\d{3}(?!\d)", " ", sem_cep)
+    no_numero = re.search(
+        r"(?i)\b(?:é|eh|fica)?\s*no\s+(\d{1,6}[A-Za-z]?)(?!\d)",
+        sem_cep,
+    )
+    if no_numero:
+        return no_numero.group(1).upper()
+    explicito = re.search(
+        r"(?i)\b(?:n[uú]mero|nro|num|n[º°.]?)\s*(?:é|eh|[:#-])?\s*"
+        r"(\d{1,6}[A-Za-z]?)(?!\d)",
+        sem_cep,
+    )
+    if explicito:
+        return explicito.group(1).upper()
+    # CEP + número puro, ou número puro como resposta nesta etapa.
+    puro = re.fullmatch(r"[\s,;:-]*(\d{1,6}[A-Za-z]?)[\s,;:.!-]*", sem_cep)
+    if puro:
+        return puro.group(1).upper()
+    # Endereço completo: primeiro número inequívoco após vírgula,
+    # desde que não seja o CEP removido acima.
+    completo = re.search(
+        r"(?:rua|avenida|av\.|alameda|travessa|estrada|rodovia|praça|"
+        r"praca|largo|via)\b[^,;\n]*[,;]\s*(\d{1,6}[A-Za-z]?)(?!\d)",
+        sem_cep,
+        flags=re.IGNORECASE,
+    )
+    if completo:
+        return completo.group(1).upper()
+    rua_numero = re.search(
+        r"(?:rua|avenida|av\.|alameda|travessa|estrada|rodovia|praça|"
+        r"praca|largo|via)\b[^,;\n]*?\s(\d{1,6}[A-Za-z]?)(?=\s*[,;]|\s*$)",
+        sem_cep,
+        flags=re.IGNORECASE,
+    )
+    if rua_numero:
+        return rua_numero.group(1).upper()
+    return None
+
+
+def _rua_informada(texto: str) -> str | None:
+    """Rua dita pelo cliente como correção/ajuda, sem CEP/número."""
+    sem_cep = re.sub(r"(?<!\d)\d{5}[-\s]?\d{3}(?!\d)", " ", texto)
+    sem_numero = re.sub(
+        r"(?i)\b(?:n[uú]mero|nro|num|n[º°.]?)\s*(?:é|eh|[:#-])?\s*"
+        r"\d{1,6}[A-Za-z]?(?!\d)",
+        " ",
+        sem_cep,
+    )
+    candidato = " ".join(sem_numero.strip(" ,;:-").split())
+    if (
+        re.search(
+            r"(?i)\b(rua|avenida|av\.|alameda|travessa|estrada|rodovia|"
+            r"praça|praca|largo|via)\b",
+            candidato,
+        )
+        and len(candidato) >= 5
+    ):
+        return candidato
+    return None
+
+
 def _tentativa_cep(texto: str) -> str | None:
     """Sequência de dígitos que parece tentativa de CEP (7–11 dígitos).
 
     CEP válido tem 8; 9 dígitos (transcrição real 16/12/2026:
-    "080553090") não casa em _cep e, sem explicação, a atendente
+    "123456789") não casa em _cep e, sem explicação, a atendente
     repetia "Só falta o CEP" em loop. Nunca truncar/adivinhar qual
     dígito sobra — quem corrige é o cliente.
     """
@@ -732,25 +949,27 @@ def _mensagem_snapshot(snapshot: SnapshotOperacionalAssistente) -> str:
         "saiu_para_entrega",
         "entregue",
     }:
-        partes = [(
-            "Pagamento confirmado ✅ Seu pedido está "
-            f"{rotulo(snapshot.pedido_status)}."
-        )]
+        partes = [
+            (
+                "Pagamento confirmado ✅ Seu pedido está "
+                f"{rotulo(snapshot.pedido_status)}."
+            )
+        ]
     elif snapshot.pagamento_status == "pendente" and (
         snapshot.pedido_status == "aguardando_confirmacao"
     ):
-        partes = [(
-            "Seu pedido está aguardando a confirmação do pagamento. "
-            "Assim que o banco confirmar, ele entra na cozinha e eu "
-            "te aviso por aqui."
-        )]
+        partes = [
+            (
+                "Seu pedido está aguardando a confirmação do pagamento. "
+                "Assim que o banco confirmar, ele entra na cozinha e eu "
+                "te aviso por aqui."
+            )
+        ]
     else:
         partes = [f"Seu pedido está {rotulo(snapshot.pedido_status)}."]
         if snapshot.pagamento_status is not None:
             detalhe_forma = (
-                f" ({snapshot.pagamento_forma})"
-                if snapshot.pagamento_forma
-                else ""
+                f" ({snapshot.pagamento_forma})" if snapshot.pagamento_forma else ""
             )
             troco = (
                 f", troco para R$ {Decimal(snapshot.pagamento_troco_para):.2f}"
@@ -758,8 +977,7 @@ def _mensagem_snapshot(snapshot: SnapshotOperacionalAssistente) -> str:
                 else ""
             )
             partes.append(
-                f"Pagamento: {rotulo(snapshot.pagamento_status)}"
-                f"{detalhe_forma}{troco}."
+                f"Pagamento: {rotulo(snapshot.pagamento_status)}{detalhe_forma}{troco}."
             )
     if snapshot.entrega_status is not None:
         partes.append(f"Entrega: {rotulo(snapshot.entrega_status)}.")
@@ -774,11 +992,20 @@ def _mensagem_snapshot(snapshot: SnapshotOperacionalAssistente) -> str:
 
 def _pede_status(texto: str) -> bool:
     normalizado = " ".join(texto.casefold().split())
-    return any(f in normalizado for f in (
-        "cadê meu pedido", "cade meu pedido", "onde está meu pedido",
-        "onde esta meu pedido", "status do pedido", "meu pedido já",
-        "meu pedido ja", "já saiu", "ja saiu",
-    ))
+    return any(
+        f in normalizado
+        for f in (
+            "cadê meu pedido",
+            "cade meu pedido",
+            "onde está meu pedido",
+            "onde esta meu pedido",
+            "status do pedido",
+            "meu pedido já",
+            "meu pedido ja",
+            "já saiu",
+            "ja saiu",
+        )
+    )
 
 
 def _numero_escolha(texto: str) -> int | None:
@@ -814,9 +1041,7 @@ def _opcoes_numeradas(runtime: ResultadoRuntimeAssistente) -> list[list[str]]:
 
 
 def _tentativas(runtime: ResultadoRuntimeAssistente, chave: str) -> int:
-    valor = next(
-        (v for k, v in runtime.resultado.auditoria if k == chave), "0"
-    )
+    valor = next((v for k, v in runtime.resultado.auditoria if k == chave), "0")
     try:
         return int(valor)
     except (TypeError, ValueError):
@@ -826,20 +1051,26 @@ def _tentativas(runtime: ResultadoRuntimeAssistente, chave: str) -> int:
 def _com_tentativa(
     runtime: ResultadoRuntimeAssistente, chave: str, mensagem: str
 ) -> ResultadoRuntimeAssistente:
-    auditoria = tuple(
-        (k, v) for k, v in runtime.resultado.auditoria if k != chave
-    ) + ((chave, str(_tentativas(runtime, chave) + 1)),)
+    auditoria = tuple((k, v) for k, v in runtime.resultado.auditoria if k != chave) + (
+        (chave, str(_tentativas(runtime, chave) + 1)),
+    )
     return ResultadoRuntimeAssistente(
         contexto=runtime.contexto,
-        resultado=replace(
-            runtime.resultado, mensagem=mensagem, auditoria=auditoria
-        ),
+        resultado=replace(runtime.resultado, mensagem=mensagem, auditoria=auditoria),
     )
 
 
 _TERMOS_ENDERECO = (
-    "rua ", "avenida", "av.", "av ", "estrada", "travessa", "alameda",
-    "rodovia", "praça", "praca",
+    "rua ",
+    "avenida",
+    "av.",
+    "av ",
+    "estrada",
+    "travessa",
+    "alameda",
+    "rodovia",
+    "praça",
+    "praca",
 )
 
 
@@ -894,9 +1125,7 @@ class RuntimeCanalWhatsAppV1:
         self._handoff = handoff or HandoffAssistenteTransacionalV1(session_factory)
         self._link_cardapio_resolver = link_cardapio_resolver
 
-    def _link_cardapio_publico(
-        self, *, tenant_id: str, unidade_id: str
-    ) -> str | None:
+    def _link_cardapio_publico(self, *, tenant_id: str, unidade_id: str) -> str | None:
         """Link do cardápio público da unidade, só se publicado.
 
         Nunca inventa link: sem publicação ativa (ou sem public_id),
@@ -954,9 +1183,7 @@ class RuntimeCanalWhatsAppV1:
             or "/cardapio/" in runtime.resultado.mensagem
         ):
             return runtime
-        link = self._link_cardapio_publico(
-            tenant_id=tenant_id, unidade_id=unidade_id
-        )
+        link = self._link_cardapio_publico(tenant_id=tenant_id, unidade_id=unidade_id)
         if not link:
             return runtime
         mensagem = (
@@ -999,7 +1226,11 @@ class RuntimeCanalWhatsAppV1:
             tenant_id=contexto.tenant_id,
             unidade_id=contexto.unidade_id,
         )
-        return identidade.nome_publico if identidade is not None else "Assistente de Atendimento"
+        return (
+            identidade.nome_publico
+            if identidade is not None
+            else "Assistente de Atendimento"
+        )
 
     def consultar_status(
         self,
@@ -1096,9 +1327,7 @@ class RuntimeCanalWhatsAppV1:
             pedido_id=pedido_id,
             pedido_status=str(pedido.status),
             pagamento_id=str(pagamento.id) if pagamento is not None else None,
-            pagamento_status=(
-                str(pagamento.status) if pagamento is not None else None
-            ),
+            pagamento_status=(str(pagamento.status) if pagamento is not None else None),
             pagamento_forma=forma,
             pagamento_troco_para=troco_para,
             producao_status=producao,
@@ -1142,9 +1371,7 @@ class RuntimeCanalWhatsAppV1:
                     outbound_id = adapter.enviar_whatsapp(
                         destinatario=estado.recipient,
                         texto=_mensagem_snapshot(snapshot),
-                        idempotency_key=(
-                            f"status:{pedido_id}:{fingerprint[:24]}"
-                        ),
+                        idempotency_key=(f"status:{pedido_id}:{fingerprint[:24]}"),
                     )
                 except ErroProvedorExterno:
                     # POST Meta pode ter sido aceito antes de um timeout. Não repetir
@@ -1240,11 +1467,7 @@ class RuntimeCanalWhatsAppV1:
             resultado=ResultadoAtendimento(
                 estado=EstadoAtendimento.HANDOFF_HUMANO,
                 mensagem=(
-                    (
-                        f"{mensagem_contexto} "
-                        if mensagem_contexto is not None
-                        else ""
-                    )
+                    (f"{mensagem_contexto} " if mensagem_contexto is not None else "")
                     + "Encaminhei este atendimento para uma pessoa da equipe. "
                     "Não vou inventar uma resposta operacional."
                 ),
@@ -1274,6 +1497,237 @@ class RuntimeCanalWhatsAppV1:
             )
         return runtime, dados
 
+    def _consultar_endereco_canal(
+        self,
+        runtime: ResultadoRuntimeAssistente,
+        *,
+        cep: str,
+        numero: str,
+        endereco_texto: str | None = None,
+    ) -> ResultadoRuntimeAssistente:
+        carrinho = runtime.resultado.carrinho
+        if carrinho is None:
+            return runtime
+        base = ResultadoRuntimeAssistente(
+            contexto=runtime.contexto,
+            resultado=replace(
+                runtime.resultado,
+                estado=EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+                carrinho=replace(
+                    carrinho,
+                    endereco_solicitado=endereco_texto,
+                    endereco_cep_solicitado=cep,
+                    endereco_numero_solicitado=numero,
+                    endereco_sugerido=None,
+                    endereco_confirmado=False,
+                    entrega=None,
+                ),
+                auditoria=tuple(
+                    (k, v)
+                    for k, v in runtime.resultado.auditoria
+                    if k
+                    not in {
+                        "cep_anotado",
+                        "cep_ambiguo",
+                        "endereco_salvo_ofertado",
+                    }
+                ),
+            ),
+        )
+        try:
+            sugestao = self._runtime.consultar_endereco_entrega(
+                runtime_anterior=base,
+                cep=cep,
+                numero=numero,
+                endereco_texto=endereco_texto,
+            )
+            contexto = runtime.contexto.contexto_execucao
+            if (
+                sugestao.tenant_id != contexto.tenant_id
+                or sugestao.unidade_id != contexto.unidade_id
+                or sugestao.cep != cep
+                or sugestao.numero.casefold() != numero.casefold()
+            ):
+                raise ErroAssistenteAtendimento("endereco_maps_ambiguo")
+        except (
+            ErroDelivery,
+            ErroAssistenteAtendimento,
+            LookupError,
+            ValueError,
+        ) as exc:
+            codigo = getattr(exc, "codigo", None) or str(exc)
+            if endereco_texto and _rua_informada(endereco_texto):
+                mensagem = "Já tenho o CEP, o número e a rua. Qual é o bairro?"
+            else:
+                mensagem = "Já tenho o CEP e o número. Qual é a rua?"
+            return ResultadoRuntimeAssistente(
+                contexto=base.contexto,
+                resultado=replace(
+                    base.resultado,
+                    mensagem=mensagem,
+                    auditoria=(
+                        *base.resultado.auditoria,
+                        ("consulta_endereco", codigo or "erro"),
+                    ),
+                ),
+            )
+        carrinho_base = base.resultado.carrinho
+        assert carrinho_base is not None
+        sugestao = replace(
+            sugestao,
+            conversa_id=base.contexto.conversa_id,
+            carrinho_fingerprint=carrinho_base.fingerprint,
+            versao=_versao_sugestao_endereco(
+                sugestao,
+                conversa_id=base.contexto.conversa_id,
+                fingerprint=carrinho_base.fingerprint,
+            ),
+        )
+        return ResultadoRuntimeAssistente(
+            contexto=base.contexto,
+            resultado=replace(
+                base.resultado,
+                estado=(EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA),
+                mensagem=(
+                    f"Encontrei: {sugestao.rotulo_confirmacao}. "
+                    "É esse o endereço de entrega?\n"
+                    "1. Sim, confirmar\n"
+                    "2. Não, corrigir"
+                ),
+                carrinho=replace(
+                    carrinho_base,
+                    endereco_solicitado=endereco_texto,
+                    endereco_sugerido=sugestao,
+                    endereco_confirmado=False,
+                ),
+                auditoria=(
+                    *base.resultado.auditoria,
+                    ("consulta_endereco", "sugestao_unica"),
+                ),
+            ),
+        )
+
+    def _cotar_endereco_confirmado(
+        self,
+        runtime: ResultadoRuntimeAssistente,
+        sugestao: EnderecoSugeridoAtendimento,
+    ) -> ResultadoRuntimeAssistente:
+        carrinho = runtime.resultado.carrinho
+        if carrinho is None:
+            return runtime
+        endereco_texto = (
+            f"{sugestao.endereco_formatado} CEP {sugestao.cep}"
+            if sugestao.cep not in re.sub(r"\D", "", sugestao.endereco_formatado)
+            else sugestao.endereco_formatado
+        )
+        confirmado = ResultadoRuntimeAssistente(
+            contexto=runtime.contexto,
+            resultado=replace(
+                runtime.resultado,
+                estado=EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+                carrinho=replace(
+                    carrinho,
+                    endereco_solicitado=endereco_texto,
+                    endereco_cep_solicitado=sugestao.cep,
+                    endereco_numero_solicitado=sugestao.numero,
+                    endereco_sugerido=None,
+                    endereco_confirmado=True,
+                ),
+                auditoria=tuple(
+                    (k, v)
+                    for k, v in runtime.resultado.auditoria
+                    if k != "endereco_salvo_ofertado"
+                )
+                + (("confirmacao_endereco", "confirmado"),),
+            ),
+        )
+        try:
+            return self._runtime.cotar_entrega(
+                runtime_anterior=confirmado,
+                endereco_texto=endereco_texto,
+                cep=sugestao.cep,
+            )
+        except (
+            ErroDelivery,
+            ErroAssistenteAtendimento,
+            LookupError,
+            ValueError,
+        ) as exc:
+            codigo = getattr(exc, "codigo", None) or str(exc)
+            carrinho_conf = confirmado.resultado.carrinho
+            assert carrinho_conf is not None
+            if codigo == "cliente_novo_exige_cadastro_antes_da_cotacao":
+                return ResultadoRuntimeAssistente(
+                    contexto=confirmado.contexto,
+                    resultado=replace(
+                        confirmado.resultado,
+                        estado=EstadoAtendimento.AGUARDANDO_DADOS_CLIENTE,
+                        mensagem=(
+                            "Anotei o endereço. Para concluir, posso "
+                            "registrar seu contato nesta loja? Responda "
+                            "sim para continuar ou peça um atendente."
+                        ),
+                        auditoria=(
+                            *confirmado.resultado.auditoria,
+                            ("cotacao_entrega", codigo),
+                        ),
+                    ),
+                )
+            if codigo in {
+                "fora_da_area_de_entrega",
+                "fora_do_alcance_entrega",
+            }:
+                return ResultadoRuntimeAssistente(
+                    contexto=confirmado.contexto,
+                    resultado=replace(
+                        confirmado.resultado,
+                        estado=(EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA),
+                        mensagem=(
+                            "Esse endereço fica fora da nossa área de "
+                            "entrega. Você prefere:\n"
+                            "1. Retirada na loja\n"
+                            "2. Informar outro endereço\n"
+                            "Responda com o número ou o nome da opção."
+                        ),
+                        carrinho=replace(
+                            carrinho_conf,
+                            modalidade=(ModalidadePedidoAtendimento.INDEFINIDA),
+                            endereco_solicitado=None,
+                            entrega=None,
+                            endereco_cep_solicitado=None,
+                            endereco_numero_solicitado=None,
+                            endereco_sugerido=None,
+                            endereco_confirmado=False,
+                        ),
+                        auditoria=(
+                            *confirmado.resultado.auditoria,
+                            ("cotacao_entrega", codigo),
+                        ),
+                    ),
+                )
+            return ResultadoRuntimeAssistente(
+                contexto=confirmado.contexto,
+                resultado=replace(
+                    confirmado.resultado,
+                    estado=EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+                    mensagem=(
+                        "Não consegui validar esse endereço agora. "
+                        "Já tenho o CEP e o número. Qual é a rua?"
+                    ),
+                    carrinho=replace(
+                        carrinho_conf,
+                        endereco_solicitado=None,
+                        entrega=None,
+                        endereco_sugerido=None,
+                        endereco_confirmado=False,
+                    ),
+                    auditoria=(
+                        *confirmado.resultado.auditoria,
+                        ("cotacao_entrega", codigo or "erro"),
+                    ),
+                ),
+            )
+
     def _avancar(
         self,
         *,
@@ -1298,29 +1752,41 @@ class RuntimeCanalWhatsAppV1:
             if checkout is None:
                 return ResultadoRuntimeAssistente(
                     contexto=runtime.contexto,
-                    resultado=replace(runtime.resultado, mensagem=(
-                        "Ainda não tenho um pedido confirmado nesta conversa. "
-                        + runtime.resultado.mensagem)),
+                    resultado=replace(
+                        runtime.resultado,
+                        mensagem=(
+                            "Ainda não tenho um pedido confirmado nesta conversa. "
+                            + runtime.resultado.mensagem
+                        ),
+                    ),
                 )
             db = self._session_factory()
             try:
                 snapshot = self.consultar_status(
-                    session=db, contexto=runtime.contexto.contexto_execucao,
+                    session=db,
+                    contexto=runtime.contexto.contexto_execucao,
                     pedido_id=checkout.pedido_id,
-                    pagamento_id=checkout.pagamento_id)
+                    pagamento_id=checkout.pagamento_id,
+                )
             finally:
                 db.close()
             return ResultadoRuntimeAssistente(
                 contexto=runtime.contexto,
-                resultado=replace(runtime.resultado,
-                    mensagem=_mensagem_snapshot(snapshot)))
+                resultado=replace(
+                    runtime.resultado, mensagem=_mensagem_snapshot(snapshot)
+                ),
+            )
         if estado is EstadoAtendimento.CHECKOUT_REGISTRADO and not _pede_humano(texto):
             # Pedido novo na mesma conversa: recomeça sem reperguntar cadastro.
             return self._runtime.interpretar_texto(
-                contexto_solicitante=contexto_solicitante or runtime.contexto.contexto_execucao,
+                contexto_solicitante=contexto_solicitante
+                or runtime.contexto.contexto_execucao,
                 conversa_id=runtime.contexto.conversa_id,
-                mensagem_id=mensagem_id, identificador_cliente=recipient,
-                mensagem=texto, nome_publico=nome_publico)
+                mensagem_id=mensagem_id,
+                identificador_cliente=recipient,
+                mensagem=texto,
+                nome_publico=nome_publico,
+            )
         if _pede_humano(texto):
             if estado is EstadoAtendimento.CHECKOUT_REGISTRADO:
                 checkout = runtime.resultado.checkout
@@ -1403,7 +1869,8 @@ class RuntimeCanalWhatsAppV1:
                 + f"Última pergunta feita: {runtime.resultado.mensagem}"
             )
             novo = self._runtime.interpretar_texto(
-                contexto_solicitante=contexto_solicitante or runtime.contexto.contexto_execucao,
+                contexto_solicitante=contexto_solicitante
+                or runtime.contexto.contexto_execucao,
                 conversa_id=runtime.contexto.conversa_id,
                 mensagem_id=mensagem_id,
                 identificador_cliente=recipient,
@@ -1413,10 +1880,10 @@ class RuntimeCanalWhatsAppV1:
             )
             anterior = dict(runtime.resultado.auditoria).get("esclarecimento")
             atual = dict(novo.resultado.auditoria).get("esclarecimento")
-            if (
-                anterior in {"produto_ambiguo", "produto_nao_encontrado"}
-                and atual in {"produto_ambiguo", "produto_nao_encontrado"}
-            ):
+            if anterior in {"produto_ambiguo", "produto_nao_encontrado"} and atual in {
+                "produto_ambiguo",
+                "produto_nao_encontrado",
+            }:
                 return self._handoff_resultado(
                     runtime=novo,
                     motivo="produto_nao_resolvido_apos_esclarecimento",
@@ -1425,26 +1892,54 @@ class RuntimeCanalWhatsAppV1:
 
         if estado is EstadoAtendimento.AGUARDANDO_RESPOSTA_OFERTA:
             resposta = " ".join(re.sub(r"[,.!?]+", " ", texto.casefold()).split())
-            if resposta in {"não", "nao", "não obrigado", "nao obrigado", "dispenso",
-                           "sem adicional", "sem complementos", "pode seguir sem",
-                           "não quero", "nao quero", "só isso", "so isso",
-                           "apenas isso", "pode seguir", "pode continuar",
-                           "quero finalizar", "sem mais nada"}:
+            if resposta in {
+                "não",
+                "nao",
+                "não obrigado",
+                "nao obrigado",
+                "dispenso",
+                "sem adicional",
+                "sem complementos",
+                "pode seguir sem",
+                "não quero",
+                "nao quero",
+                "só isso",
+                "so isso",
+                "apenas isso",
+                "pode seguir",
+                "pode continuar",
+                "quero finalizar",
+                "sem mais nada",
+            }:
                 return self._runtime.responder_oferta(
-                    runtime_anterior=runtime, aceitar=False,
+                    runtime_anterior=runtime,
+                    aceitar=False,
                 )
-            if resposta in {"sim", "sim por favor", "pode adicionar", "adiciona",
-                           "quero sim", "aceito", "pode incluir", "inclua",
-                           "pode colocar", "sim coloca", "sim quero", "coloca"}:
+            if resposta in {
+                "sim",
+                "sim por favor",
+                "pode adicionar",
+                "adiciona",
+                "quero sim",
+                "aceito",
+                "pode incluir",
+                "inclua",
+                "pode colocar",
+                "sim coloca",
+                "sim quero",
+                "coloca",
+            }:
                 return self._runtime.responder_oferta(
-                    runtime_anterior=runtime, aceitar=True,
+                    runtime_anterior=runtime,
+                    aceitar=True,
                 )
             # Cliente seguiu com dados do pedido: aproveitar e não insistir
             # na oferta (recusa implícita), sem perder o que foi informado.
             runtime, dados = self._aplicar_extraidos(runtime, texto)
             if _tem_dado_util(dados):
                 return self._runtime.responder_oferta(
-                    runtime_anterior=runtime, aceitar=False,
+                    runtime_anterior=runtime,
+                    aceitar=False,
                 )
             return ResultadoRuntimeAssistente(
                 contexto=runtime.contexto,
@@ -1473,8 +1968,7 @@ class RuntimeCanalWhatsAppV1:
                 resultado=replace(
                     runtime.resultado,
                     mensagem=(
-                        anotado
-                        + "Para concluir, posso registrar seu contato "
+                        anotado + "Para concluir, posso registrar seu contato "
                         "nesta loja? Responda sim para continuar ou peça "
                         "um atendente."
                     ),
@@ -1511,8 +2005,7 @@ class RuntimeCanalWhatsAppV1:
             if modalidade is None and carrinho is not None:
                 modalidade = (
                     carrinho.modalidade
-                    if carrinho.modalidade
-                    is not ModalidadePedidoAtendimento.INDEFINIDA
+                    if carrinho.modalidade is not ModalidadePedidoAtendimento.INDEFINIDA
                     else None
                 )
             if modalidade is None:
@@ -1547,31 +2040,176 @@ class RuntimeCanalWhatsAppV1:
                 )
             cc = definido.contexto.customer_context
             carrinho_def = definido.resultado.carrinho
-            if (modalidade is ModalidadePedidoAtendimento.ENTREGA
-                and cc is not None and cc.possui_endereco_salvo
+            if (
+                modalidade is ModalidadePedidoAtendimento.ENTREGA
+                and cc is not None
+                and cc.possui_endereco_salvo
                 and carrinho_def is not None
                 and not carrinho_def.endereco_solicitado
-                and carrinho_def.entrega is None):
+                and carrinho_def.entrega is None
+            ):
                 definido = ResultadoRuntimeAssistente(
                     contexto=definido.contexto,
-                    resultado=replace(definido.resultado,
+                    resultado=replace(
+                        definido.resultado,
                         estado=EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
-                        mensagem=("Entrega no seu endereço salvo?\n"
+                        mensagem=(
+                            "Entrega no seu endereço salvo?\n"
                             "1. Sim, usar o endereço salvo\n"
-                            "2. Outro endereço (me passa rua, número, bairro e CEP)"),
-                        auditoria=(*definido.resultado.auditoria,
-                            ("endereco_salvo_ofertado", "1"))))
+                            "2. Outro endereço (me passa o CEP e o número do imóvel)"
+                        ),
+                        auditoria=(
+                            *definido.resultado.auditoria,
+                            ("endereco_salvo_ofertado", "1"),
+                        ),
+                    ),
+                )
             return definido
+
+        if estado is EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA:
+            carrinho = runtime.resultado.carrinho
+            sugestao = carrinho.endereco_sugerido if carrinho else None
+            contexto = runtime.contexto.contexto_execucao
+            if (
+                carrinho is None
+                or sugestao is None
+                or sugestao.tenant_id != contexto.tenant_id
+                or sugestao.unidade_id != contexto.unidade_id
+                or carrinho.tenant_id != contexto.tenant_id
+                or carrinho.unidade_id != contexto.unidade_id
+                or sugestao.conversa_id != runtime.contexto.conversa_id
+                or sugestao.carrinho_fingerprint != carrinho.fingerprint
+                or sugestao.versao
+                != _versao_sugestao_endereco(
+                    sugestao,
+                    conversa_id=runtime.contexto.conversa_id,
+                    fingerprint=carrinho.fingerprint,
+                )
+            ):
+                carrinho_limpo = (
+                    replace(
+                        carrinho,
+                        endereco_sugerido=None,
+                        endereco_confirmado=False,
+                    )
+                    if carrinho is not None
+                    else None
+                )
+                return ResultadoRuntimeAssistente(
+                    contexto=runtime.contexto,
+                    resultado=replace(
+                        runtime.resultado,
+                        estado=EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+                        mensagem=("Para entrega, me passa o CEP e o número do imóvel."),
+                        carrinho=carrinho_limpo,
+                        auditoria=tuple(
+                            (k, v)
+                            for k, v in runtime.resultado.auditoria
+                            if k != "endereco_salvo_ofertado"
+                        ),
+                    ),
+                )
+            if _confirma_endereco(texto) or _numero_escolha(texto) == 1:
+                return self._cotar_endereco_confirmado(runtime, sugestao)
+            ceps_correcao = _ceps_distintos(texto)
+            if len(ceps_correcao) > 1:
+                formatados = " e ".join(f"{cep[:5]}-{cep[5:]}" for cep in ceps_correcao)
+                return ResultadoRuntimeAssistente(
+                    contexto=runtime.contexto,
+                    resultado=replace(
+                        runtime.resultado,
+                        estado=EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+                        mensagem=(
+                            f"Você me passou dois CEPs: {formatados}. "
+                            "Qual é o CEP certo do endereço de entrega?"
+                        ),
+                        carrinho=replace(
+                            carrinho,
+                            endereco_sugerido=None,
+                            endereco_confirmado=False,
+                        ),
+                        auditoria=(
+                            *runtime.resultado.auditoria,
+                            ("cep_ambiguo", ",".join(ceps_correcao)),
+                        ),
+                    ),
+                )
+            cep_correcao = _cep(texto)
+            numero_correcao = _numero_imovel(texto, cep=cep_correcao or sugestao.cep)
+            rua_correcao = _rua_informada(texto)
+            # "2" é a opção Não, corrigir — nunca número do imóvel.
+            if _numero_escolha(texto) == 2:
+                numero_correcao = None
+            tem_correcao = bool(
+                (cep_correcao and cep_correcao != sugestao.cep)
+                or (
+                    numero_correcao
+                    and numero_correcao.casefold() != sugestao.numero.casefold()
+                )
+                or rua_correcao
+            )
+            if (
+                _recusa_endereco(texto) or _numero_escolha(texto) == 2
+            ) and not tem_correcao:
+                return ResultadoRuntimeAssistente(
+                    contexto=runtime.contexto,
+                    resultado=replace(
+                        runtime.resultado,
+                        estado=(EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA),
+                        mensagem=(
+                            "Sem problema, descartei esse endereço. "
+                            "Me passa a correção: outro CEP, outro "
+                            "número ou a rua certa."
+                        ),
+                        carrinho=replace(
+                            carrinho,
+                            endereco_solicitado=None,
+                            endereco_sugerido=None,
+                            endereco_confirmado=False,
+                        ),
+                        auditoria=(
+                            *runtime.resultado.auditoria,
+                            ("confirmacao_endereco", "recusado"),
+                        ),
+                    ),
+                )
+            if tem_correcao:
+                return self._consultar_endereco_canal(
+                    runtime,
+                    cep=cep_correcao or sugestao.cep,
+                    numero=numero_correcao or sugestao.numero,
+                    endereco_texto=(" ".join(texto.split()) if rua_correcao else None),
+                )
+            return ResultadoRuntimeAssistente(
+                contexto=runtime.contexto,
+                resultado=replace(
+                    runtime.resultado,
+                    mensagem=(
+                        f"Encontrei: {sugestao.rotulo_confirmacao}. "
+                        "É esse o endereço de entrega?\n"
+                        "1. Sim, confirmar\n"
+                        "2. Não, corrigir"
+                    ),
+                ),
+            )
 
         if estado is EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA:
             normalizado = texto.casefold()
-            if "endereço salvo" in normalizado or "endereco salvo" in normalizado or (
-                dict(runtime.resultado.auditoria).get("endereco_salvo_ofertado") == "1"
-                and (_afirmativo(texto) or _numero_escolha(texto) == 1)
+            oferta_salvo_atual = "endereço salvo?" in (
+                runtime.resultado.mensagem.casefold()
+            )
+            if (
+                "endereço salvo" in normalizado
+                or "endereco salvo" in normalizado
+                or (
+                    oferta_salvo_atual
+                    and (_confirma_endereco(texto) or _numero_escolha(texto) == 1)
+                )
             ):
                 try:
                     return self._runtime.usar_ultimo_endereco_salvo(
-                        runtime_anterior=runtime)
+                        runtime_anterior=runtime
+                    )
                 except (
                     ErroAssistenteAtendimento,
                     LookupError,
@@ -1579,265 +2217,241 @@ class RuntimeCanalWhatsAppV1:
                 ):
                     return ResultadoRuntimeAssistente(
                         contexto=runtime.contexto,
-                        resultado=replace(runtime.resultado, mensagem=(
-                            "Não achei um endereço salvo válido. Me passa o "
-                            "endereço completo com CEP (rua, número, bairro e CEP).")))
+                        resultado=replace(
+                            runtime.resultado,
+                            mensagem=(
+                                "Não achei um endereço salvo válido. "
+                                "Me passa o CEP e o número do imóvel."
+                            ),
+                            auditoria=tuple(
+                                (k, v)
+                                for k, v in runtime.resultado.auditoria
+                                if k != "endereco_salvo_ofertado"
+                            ),
+                        ),
+                    )
+            if _modalidade(texto) is ModalidadePedidoAtendimento.RETIRADA:
+                return self._runtime.definir_modalidade(
+                    runtime_anterior=runtime,
+                    modalidade=ModalidadePedidoAtendimento.RETIRADA,
+                )
+
+            if (
+                dict(runtime.resultado.auditoria).get("envio_pendente") == "1"
+                and _numero_escolha(texto) in {1, 2}
+                and not _cep(texto)
+            ):
+                # Cliente não viu a pergunta de endereço (envio falhou):
+                # repetir 1/2 é a opção de modalidade, não o imóvel.
+                return ResultadoRuntimeAssistente(
+                    contexto=runtime.contexto,
+                    resultado=replace(
+                        runtime.resultado,
+                        mensagem=("Para entrega, me passa o CEP e o número do imóvel."),
+                    ),
+                )
             carrinho_anterior = runtime.resultado.carrinho
-            endereco_anterior = (
-                carrinho_anterior.endereco_solicitado
-                if carrinho_anterior else None
-            )
-            runtime, dados = self._aplicar_extraidos(runtime, texto)
+            # Pagamento dito junto continua aproveitado; endereço é
+            # tratado abaixo com CEP+número, sem cotação direta.
+            dados = _extrair_dados(texto)
+            if (
+                (dados["pagamento"] is not None or dados["troco_para"] is not None)
+                and carrinho_anterior is not None
+                and hasattr(self._runtime, "aplicar_dados_coletados")
+            ):
+                runtime = self._runtime.aplicar_dados_coletados(
+                    runtime_anterior=runtime,
+                    modalidade=None,
+                    endereco_texto=None,
+                    pagamento=dados["pagamento"],
+                    troco_para=dados["troco_para"],
+                    momento_pagamento=dados.get("momento_pagamento"),
+                )
             carrinho = runtime.resultado.carrinho
+            if carrinho is None:
+                return runtime
+
+            cep_pendente = carrinho.endereco_cep_solicitado or dict(
+                runtime.resultado.auditoria
+            ).get("cep_anotado")
+            numero_pendente = carrinho.endereco_numero_solicitado
+            endereco_guardado = carrinho.endereco_solicitado
+            if endereco_guardado:
+                cep_pendente = cep_pendente or _cep(endereco_guardado)
+                numero_pendente = numero_pendente or _numero_imovel(
+                    endereco_guardado, cep=cep_pendente
+                )
+            rua_guardada = (
+                _rua_informada(endereco_guardado) if endereco_guardado else None
+            )
+
             ceps_distintos = _ceps_distintos(texto)
+            rua_texto = _rua_informada(texto)
             if len(ceps_distintos) > 1:
-                # Dois CEPs distintos: pedir esclarecimento, nunca
-                # cotar com o primeiro (P2 Codex na PR #288). O
-                # endereço dito junto fica anotado sem os CEPs, para
-                # o CEP esclarecido cotar sem reperguntar a rua.
-                endereco_sem_ceps = None
-                if dados["endereco_texto"]:
-                    limpo = re.sub(
-                        r"(?<!\d)\d{5}[-\s]?\d{3}(?!\d)", " ",
-                        str(dados["endereco_texto"]),
-                    )
-                    limpo = " ".join(limpo.split()).strip(" ,;-")
-                    limpo = re.sub(r"\s+ou$", "", limpo).strip(" ,;-")
-                    if len(re.findall(r"[A-Za-zÀ-ÿ]{2,}", limpo)) >= 2:
-                        endereco_sem_ceps = limpo
-                endereco_anotado = endereco_sem_ceps or endereco_anterior
-                if carrinho is not None:
-                    carrinho = replace(
-                        carrinho, endereco_solicitado=endereco_anotado
-                    )
+                numero_dito = _numero_imovel(texto)
+                carrinho_novo = replace(
+                    carrinho,
+                    endereco_solicitado=(
+                        " ".join(
+                            re.sub(
+                                r"(?<!\d)\d{5}[-\s]?\d{3}(?!\d)",
+                                " ",
+                                texto,
+                            ).split()
+                        )
+                        .strip(" ,;-")
+                        .removesuffix(" ou")
+                        .strip(" ,;-")
+                        if rua_texto
+                        else rua_guardada
+                    ),
+                    endereco_cep_solicitado=None,
+                    endereco_numero_solicitado=(numero_dito or numero_pendente),
+                    endereco_sugerido=None,
+                    endereco_confirmado=False,
+                )
                 formatados = " e ".join(
                     f"{cep[:5]}-{cep[5:]}" for cep in ceps_distintos
                 )
-                prefixo = (
-                    f"Anotei o endereço: {endereco_anotado}. "
-                    if endereco_anotado else ""
-                )
-                auditoria = tuple(
-                    (k, v)
-                    for k, v in runtime.resultado.auditoria
-                    if k not in {"cep_anotado", "cep_ambiguo"}
-                ) + (("cep_ambiguo", ",".join(ceps_distintos)),)
                 return ResultadoRuntimeAssistente(
                     contexto=runtime.contexto,
                     resultado=replace(
                         runtime.resultado,
-                        carrinho=carrinho,
+                        estado=EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
                         mensagem=(
-                            f"{prefixo}Você me passou dois CEPs: "
-                            f"{formatados}. Qual é o CEP certo do "
-                            "endereço de entrega? Me manda só ele que "
-                            "eu calculo a taxa."
+                            f"Você me passou dois CEPs: {formatados}. "
+                            "Qual é o CEP certo do endereço de entrega? "
+                            "Me manda só ele."
                         ),
-                        auditoria=auditoria,
-                    ),
-                )
-            # Endereço dito nesta mensagem é correção e sobrescreve o
-            # guardado: aplicar_dados_coletados só preenche vazio, então
-            # o endereço que falhou na validação sobrevivia no carrinho
-            # e o CEP isolado seguinte recotava a rua errada (Gorete,
-            # 16/12/2026: "Rua teste 123" + CEP novo em loop).
-            if dados["endereco_texto"] and carrinho is not None:
-                carrinho = replace(
-                    carrinho,
-                    endereco_solicitado=" ".join(
-                        str(dados["endereco_texto"]).split()
-                    ),
-                )
-                runtime = ResultadoRuntimeAssistente(
-                    contexto=runtime.contexto,
-                    resultado=replace(runtime.resultado, carrinho=carrinho),
-                )
-            cep = _cep(texto) or dict(runtime.resultado.auditoria).get(
-                "cep_anotado"
-            ) or (
-                _cep(carrinho.endereco_solicitado)
-                if carrinho is not None and carrinho.endereco_solicitado
-                else None
-            )
-            if cep is None:
-                tentativa = _tentativa_cep(texto)
-                if tentativa is not None and len(tentativa) == 8:
-                    # 8 dígitos com agrupamento fora do 00000-000
-                    # (ex.: "0805-5309"): é o CEP, sem adivinhar nada.
-                    cep = tentativa
-            if cep is None:
-                tentativa = _tentativa_cep(texto)
-                endereco_anotado = (
-                    carrinho.endereco_solicitado if carrinho else None
-                )
-                if tentativa is not None:
-                    # CEP tentado com tamanho errado: explicar em vez
-                    # de repetir a mesma pergunta (loop 16/12/2026).
-                    prefixo = (
-                        f"Anotei o endereço: {endereco_anotado}. "
-                        if endereco_anotado else ""
-                    )
-                    mensagem = (
-                        f"{prefixo}Esse CEP veio com "
-                        f"{len(tentativa)} dígitos — o CEP tem 8 dígitos, "
-                        "no formato 00000-000. Confere e me manda só o "
-                        "CEP de novo para eu calcular a taxa de entrega?"
-                    )
-                elif endereco_anotado:
-                    mensagem = (
-                        f"Anotei o endereço: {endereco_anotado}. "
-                        "Só falta o CEP para eu calcular a taxa de "
-                        "entrega. Qual é o CEP?"
-                    )
-                else:
-                    mensagem = (
-                        "Para entrega, me passa o endereço completo com "
-                        "CEP (rua, número, bairro e CEP) para eu calcular "
-                        "a taxa."
-                    )
-                auditoria = runtime.resultado.auditoria
-                if tentativa is not None:
-                    auditoria = (*auditoria,
-                                 ("cep_invalido_digitos", str(len(tentativa))))
-                return ResultadoRuntimeAssistente(
-                    contexto=runtime.contexto,
-                    resultado=replace(runtime.resultado, mensagem=mensagem,
-                                      auditoria=auditoria),
-                )
-            # P2: endereço guardado vence CEP isolado; sem endereço
-            # nenhum, pede o endereço em vez de cotar só com o CEP.
-            endereco_texto = dados["endereco_texto"] or (
-                carrinho.endereco_solicitado if carrinho else None
-            )
-            if endereco_texto and len(
-                re.findall(r"[A-Za-zÀ-ÿ]{2,}", str(endereco_texto))
-            ) < 2:
-                # Guardado só com CEP (estado legado) não é endereço.
-                endereco_texto = None
-            if not endereco_texto:
-                # CEP isolado fica anotado no estado: a próxima
-                # mensagem com rua/número/bairro cota sem reperguntar
-                # o CEP (antes ele era descartado e a pergunta voltava).
-                auditoria = tuple(
-                    (k, v)
-                    for k, v in runtime.resultado.auditoria
-                    if k != "cep_anotado"
-                ) + (("cep_anotado", cep),)
-                return ResultadoRuntimeAssistente(
-                    contexto=runtime.contexto,
-                    resultado=replace(
-                        runtime.resultado,
-                        mensagem=(
-                            f"Anotei o CEP {cep}. Agora me passa o "
-                            "endereço completo (rua, número e bairro) "
-                            "para eu calcular a taxa de entrega."
-                        ),
-                        auditoria=auditoria,
-                    ),
-                )
-            # Endereço guardado de mensagem anterior pode trazer dois
-            # CEPs: com o CEP já esclarecido nesta mensagem, o outro
-            # sai do texto para a geocodificação não ficar ambígua.
-            for outro in _ceps_distintos(str(endereco_texto)):
-                if outro != cep:
-                    endereco_texto = re.sub(
-                        rf"(?<!\d){outro[:5]}[-\s]?{outro[5:]}(?!\d)",
-                        " ",
-                        str(endereco_texto),
-                    )
-            endereco_texto = " ".join(str(endereco_texto).split()).strip(
-                " ,;-"
-            )
-            endereco_texto = re.sub(
-                r"\s+ou$", "", str(endereco_texto)
-            ).strip(" ,;-")
-            if cep not in re.sub(r"\D", "", str(endereco_texto)):
-                endereco_texto = f"{endereco_texto} CEP {cep}"
-            # Persistir endereço completo + CEP antes de cotar: se a
-            # cotação exigir cadastro do cliente, o registro recota a
-            # partir do estado salvo sem reperguntar o CEP.
-            if carrinho is not None:
-                runtime = ResultadoRuntimeAssistente(
-                    contexto=runtime.contexto,
-                    resultado=replace(
-                        runtime.resultado,
-                        carrinho=replace(
-                            carrinho,
-                            endereco_solicitado=str(endereco_texto),
-                        ),
+                        carrinho=carrinho_novo,
                         auditoria=tuple(
                             (k, v)
                             for k, v in runtime.resultado.auditoria
-                            if k != "cep_anotado"
-                        ),
+                            if k
+                            not in {
+                                "cep_anotado",
+                                "cep_ambiguo",
+                                "endereco_salvo_ofertado",
+                            }
+                        )
+                        + (("cep_ambiguo", ",".join(ceps_distintos)),),
                     ),
                 )
-            try:
-                return self._runtime.cotar_entrega(
-                    runtime_anterior=runtime,
-                    endereco_texto=str(endereco_texto),
-                    cep=cep,
-                )
-            except (
-                ErroDelivery,
-                ErroAssistenteAtendimento,
-                LookupError,
-                ValueError,
-            ) as exc:
-                codigo = getattr(exc, "codigo", None) or str(exc)
-                limpar_endereco = True
-                if codigo == "cliente_novo_exige_cadastro_antes_da_cotacao":
-                    # Endereço válido, falta cadastro: manter o
-                    # endereço anotado e pedir o registro do contato.
-                    mensagem = (
-                        "Anotei o endereço. Para concluir, posso "
-                        "registrar seu contato nesta loja? Responda sim "
-                        "para continuar ou peça um atendente.")
-                    estado_novo = EstadoAtendimento.AGUARDANDO_DADOS_CLIENTE
-                    limpar_endereco = False
-                elif codigo in {"fora_da_area_de_entrega", "fora_do_alcance_entrega"}:
-                    mensagem = (
-                        "Esse endereço fica fora da nossa área de entrega. "
-                        "Você prefere:\n1. Retirada na loja\n"
-                        "2. Informar outro endereço\n"
-                        "Responda com o número ou o nome da opção.")
-                    estado_novo = EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA
-                else:
-                    mensagem = (
-                        "Não consegui validar esse endereço agora. "
-                        "Me manda o endereço completo numa mensagem só "
-                        "(rua, número, bairro e CEP) que eu tento de "
-                        "novo. Se preferir, responda retirada.")
-                    estado_novo = EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
-                resultado_novo = runtime.resultado
-                if resultado_novo.carrinho is not None:
-                    # Endereço que falhou não fica guardado: CEP isolado
-                    # seguinte anota o CEP e pede rua/número/bairro, em
-                    # vez de recotar a rua inválida ou reperguntar CEP.
-                    atualizacoes: dict[str, object] = {}
-                    if limpar_endereco:
-                        atualizacoes["endereco_solicitado"] = None
-                        atualizacoes["entrega"] = None
-                    if estado_novo is (
-                        EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA
-                    ):
-                        atualizacoes["modalidade"] = (
-                            ModalidadePedidoAtendimento.INDEFINIDA
-                        )
-                        atualizacoes["entrega"] = None
-                    if atualizacoes:
-                        resultado_novo = replace(
-                            resultado_novo,
-                            carrinho=replace(
-                                resultado_novo.carrinho, **atualizacoes
+
+            cep_dito = _cep(texto)
+            tentativa = _tentativa_cep(texto)
+            if cep_dito is None and tentativa is not None and len(tentativa) == 8:
+                cep_dito = tentativa
+            numero_dito = _numero_imovel(texto, cep=cep_dito or cep_pendente)
+            # Na oferta de endereço salvo, 1/2 são opções da lista,
+            # não número do imóvel.
+            if oferta_salvo_atual and _numero_escolha(texto) in {1, 2}:
+                numero_dito = None
+                if _numero_escolha(texto) == 2 and not cep_dito and not rua_texto:
+                    return ResultadoRuntimeAssistente(
+                        contexto=runtime.contexto,
+                        resultado=replace(
+                            runtime.resultado,
+                            mensagem=(
+                                "Para entrega, me passa o CEP e o número do imóvel."
                             ),
-                        )
-                return ResultadoRuntimeAssistente(
+                            carrinho=replace(
+                                carrinho,
+                                endereco_sugerido=None,
+                                endereco_confirmado=False,
+                            ),
+                            auditoria=tuple(
+                                (k, v)
+                                for k, v in runtime.resultado.auditoria
+                                if k != "endereco_salvo_ofertado"
+                            ),
+                        ),
+                    )
+
+            cep = cep_dito or cep_pendente
+            numero = numero_dito or numero_pendente
+            endereco_texto = None
+            if rua_texto:
+                endereco_texto = " ".join(texto.split())
+            elif rua_guardada and cep and numero:
+                # Resposta ao "qual é o bairro?" após rua já informada.
+                palavras = re.findall(r"[A-Za-zÀ-ÿ]{2,}", texto)
+                if (
+                    not cep_dito
+                    and not numero_dito
+                    and palavras
+                    and not _confirma_endereco(texto)
+                    and not _recusa_endereco(texto)
+                ):
+                    bairro = " ".join(texto.strip(" ,;:-").split())
+                    endereco_texto = f"{rua_guardada}, {numero}, {bairro}"
+                else:
+                    endereco_texto = endereco_guardado
+            elif endereco_guardado and cep and numero and rua_guardada:
+                endereco_texto = endereco_guardado
+
+            auditoria_limpa = tuple(
+                (k, v)
+                for k, v in runtime.resultado.auditoria
+                if k not in {"cep_anotado", "endereco_salvo_ofertado"}
+            )
+            if cep and numero:
+                runtime_limpo = ResultadoRuntimeAssistente(
                     contexto=runtime.contexto,
-                    resultado=replace(resultado_novo, estado=estado_novo,
-                        mensagem=mensagem,
-                        auditoria=(*runtime.resultado.auditoria,
-                            ("cotacao_entrega", codigo or "erro"))))
+                    resultado=replace(runtime.resultado, auditoria=auditoria_limpa),
+                )
+                return self._consultar_endereco_canal(
+                    runtime_limpo,
+                    cep=cep,
+                    numero=numero,
+                    endereco_texto=endereco_texto,
+                )
+
+            if cep_dito is None and tentativa is not None and len(tentativa) != 8:
+                mensagem = (
+                    f"Esse CEP veio com {len(tentativa)} dígitos — o CEP "
+                    "tem 8 dígitos, no formato 00000-000. Confere e me "
+                    "manda o CEP de novo?"
+                )
+                auditoria = (
+                    *auditoria_limpa,
+                    ("cep_invalido_digitos", str(len(tentativa))),
+                )
+            elif cep and not numero:
+                mensagem = (
+                    f"Anotei o CEP {cep[:5]}-{cep[5:]}. Qual é o número do imóvel?"
+                )
+                auditoria = auditoria_limpa
+            elif numero and not cep:
+                mensagem = f"Anotei o número {numero}. Qual é o CEP?"
+                auditoria = auditoria_limpa
+            elif rua_texto:
+                mensagem = "Anotei a rua. Me passa o CEP e o número do imóvel."
+                auditoria = auditoria_limpa
+            else:
+                # "Sim" genérico fora da confirmação não confirma
+                # sugestão antiga nem endereço salvo de outra etapa.
+                mensagem = "Para entrega, me passa o CEP e o número do imóvel."
+                auditoria = auditoria_limpa
+            return ResultadoRuntimeAssistente(
+                contexto=runtime.contexto,
+                resultado=replace(
+                    runtime.resultado,
+                    estado=EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA,
+                    mensagem=mensagem,
+                    carrinho=replace(
+                        carrinho,
+                        endereco_solicitado=(
+                            " ".join(texto.split()) if rua_texto else endereco_guardado
+                        ),
+                        endereco_cep_solicitado=cep,
+                        endereco_numero_solicitado=numero,
+                        endereco_sugerido=None,
+                        endereco_confirmado=False,
+                    ),
+                    auditoria=auditoria,
+                ),
+            )
 
         if estado is EstadoAtendimento.AGUARDANDO_DADOS_PAGADOR:
             escolha = _escolha_pagamento_texto(texto)
@@ -1847,9 +2461,8 @@ class RuntimeCanalWhatsAppV1:
                 )
             carrinho = runtime.resultado.carrinho
             nome_conhecido = (
-                (carrinho.cliente_nome if carrinho else None)
-                or runtime.contexto.cliente.nome
-            )
+                carrinho.cliente_nome if carrinho else None
+            ) or runtime.contexto.cliente.nome
             pagador = _parse_pagador(texto, nome_conhecido=nome_conhecido)
             if pagador is None:
                 if _tentativas(runtime, "tentativas_pagador") >= 2:
@@ -1874,9 +2487,7 @@ class RuntimeCanalWhatsAppV1:
             opcoes_exibidas = _opcoes_pagamento_auditoria(runtime)
             if not opcoes_exibidas:
                 opcoes_exibidas = list(
-                    opcoes_pagamento_iniciais(
-                        self._runtime.opcoes_pagamento(runtime)
-                    )
+                    opcoes_pagamento_iniciais(self._runtime.opcoes_pagamento(runtime))
                 )
             numero = _numero_escolha(texto)
             if (
@@ -1977,17 +2588,14 @@ class RuntimeCanalWhatsAppV1:
                     OPCAO_NA_ENTREGA: "Na entrega/retirada",
                 }
                 lista = "\n".join(
-                    f"{i}. {rotulos[chave]}"
-                    for i, chave in enumerate(chaves, start=1)
+                    f"{i}. {rotulos[chave]}" for i, chave in enumerate(chaves, start=1)
                 )
                 pergunta = (
                     "Não entendi a forma de pagamento. Como você "
                     f"prefere pagar?\n{lista}\n"
                     "Responda com o número ou o nome."
                 )
-            return _com_tentativa(
-                runtime, "tentativas_pagamento", pergunta
-            )
+            return _com_tentativa(runtime, "tentativas_pagamento", pergunta)
 
         if estado is EstadoAtendimento.AGUARDANDO_CONFIRMACAO_CLIENTE:
             carrinho = runtime.resultado.carrinho
@@ -2009,8 +2617,7 @@ class RuntimeCanalWhatsAppV1:
                     or momento_novo is not carrinho.pagamento.momento
                     or (
                         troco_novo is not None
-                        and troco_novo
-                        != carrinho.pagamento.valor_para_troco
+                        and troco_novo != carrinho.pagamento.valor_para_troco
                     )
                 ):
                     try:
@@ -2032,8 +2639,7 @@ class RuntimeCanalWhatsAppV1:
                                     mensagem=(
                                         "Essa forma online não está "
                                         "disponível nesta loja no "
-                                        "momento. "
-                                        + runtime.resultado.mensagem
+                                        "momento. " + runtime.resultado.mensagem
                                     ),
                                 ),
                             )
@@ -2044,8 +2650,7 @@ class RuntimeCanalWhatsAppV1:
                     resultado=replace(
                         runtime.resultado,
                         mensagem=(
-                            "Nada foi confirmado ainda. "
-                            + runtime.resultado.mensagem
+                            "Nada foi confirmado ainda. " + runtime.resultado.mensagem
                         ),
                     ),
                 )
@@ -2066,10 +2671,7 @@ class RuntimeCanalWhatsAppV1:
             verificado = self._runtime.verificar_pagamento_online(
                 runtime_anterior=runtime
             )
-            if (
-                verificado.resultado.estado
-                is EstadoAtendimento.CHECKOUT_REGISTRADO
-            ):
+            if verificado.resultado.estado is EstadoAtendimento.CHECKOUT_REGISTRADO:
                 return verificado
             status_auditoria = dict(verificado.resultado.auditoria).get(
                 "cobranca_online_status"
@@ -2113,9 +2715,7 @@ class RuntimeCanalWhatsAppV1:
                                 *verificado.resultado.auditoria,
                                 (
                                     "opcoes_pagamento",
-                                    ",".join(
-                                        opcoes_pagamento_na_entrega()
-                                    ),
+                                    ",".join(opcoes_pagamento_na_entrega()),
                                 ),
                                 ("troca_forma_pendente", "na_entrega"),
                             ),
@@ -2128,8 +2728,7 @@ class RuntimeCanalWhatsAppV1:
                     and carrinho_atual.pagamento is not None
                     and metodo_troca is carrinho_atual.pagamento.metodo
                     and momento_troca is carrinho_atual.pagamento.momento
-                    and status_auditoria
-                    not in {"expirado", "recusado", "cancelado"}
+                    and status_auditoria not in {"expirado", "recusado", "cancelado"}
                 ):
                     # Mesma forma: só relembra a cobrança pendente.
                     return verificado
@@ -2168,9 +2767,7 @@ class RuntimeCanalWhatsAppV1:
                 numero is not None
                 and opcoes_exibidas
                 and 1 <= numero <= len(opcoes_exibidas)
-                and dict(verificado.resultado.auditoria).get(
-                    "troca_forma_pendente"
-                )
+                and dict(verificado.resultado.auditoria).get("troca_forma_pendente")
                 == "na_entrega"
             ):
                 mapa = {
@@ -2285,7 +2882,9 @@ class RuntimeCanalWhatsAppV1:
     ) -> None:
         RepositorioAuditoriaSQLAlchemy(session).adicionar(
             EventoAuditoria(
-                audit_id=str(uuid5(NAMESPACE_URL, f"audit:{contexto.correlation_id}:{resultado}")),
+                audit_id=str(
+                    uuid5(NAMESPACE_URL, f"audit:{contexto.correlation_id}:{resultado}")
+                ),
                 tenant_id=contexto.tenant_id,
                 unidade_id=contexto.unidade_id,
                 usuario_id=contexto.usuario_id,
@@ -2300,7 +2899,11 @@ class RuntimeCanalWhatsAppV1:
                 origem=f"{provedor}_whatsapp_webhook_v1",
                 politica="assistente_channel_runtime_v1",
                 causation_id=contexto.causation_id,
-                metadata=(("estado", estado), ("canal", "whatsapp"), ("provedor", provedor)),
+                metadata=(
+                    ("estado", estado),
+                    ("canal", "whatsapp"),
+                    ("provedor", provedor),
+                ),
             )
         )
 
@@ -2332,7 +2935,10 @@ class RuntimeCanalWhatsAppV1:
                 canal="whatsapp",
                 recipient=mensagem.remetente,
             )
-            if existente is not None and existente.ultimo_inbound_id == mensagem.mensagem_id:
+            if (
+                existente is not None
+                and existente.ultimo_inbound_id == mensagem.mensagem_id
+            ):
                 return ResultadoMensagemCanal(
                     mensagem_id=mensagem.mensagem_id,
                     duplicada=True,
@@ -2388,11 +2994,9 @@ class RuntimeCanalWhatsAppV1:
                 if atualizado_em is not None and atualizado_em.tzinfo is None:
                     atualizado_em = atualizado_em.replace(tzinfo=timezone.utc)
                 if (
-                    previous.resultado.estado
-                    is EstadoAtendimento.HANDOFF_HUMANO
+                    previous.resultado.estado is EstadoAtendimento.HANDOFF_HUMANO
                     and atualizado_em is not None
-                    and datetime.now(timezone.utc) - atualizado_em
-                    >= timedelta(hours=2)
+                    and datetime.now(timezone.utc) - atualizado_em >= timedelta(hours=2)
                 ):
                     # Retoma do salvo (Fase B): não repergunta o que já tem.
                     carrinho_old = previous.resultado.carrinho
@@ -2400,10 +3004,24 @@ class RuntimeCanalWhatsAppV1:
                         estado_old = EstadoAtendimento.CHECKOUT_REGISTRADO
                     elif carrinho_old is None or not carrinho_old.itens:
                         estado_old = EstadoAtendimento.AGUARDANDO_ESCLARECIMENTO_PRODUTO
-                    elif carrinho_old.modalidade is ModalidadePedidoAtendimento.INDEFINIDA:
+                    elif (
+                        carrinho_old.modalidade
+                        is ModalidadePedidoAtendimento.INDEFINIDA
+                    ):
                         estado_old = EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA
-                    elif (carrinho_old.modalidade is ModalidadePedidoAtendimento.ENTREGA
-                          and carrinho_old.entrega is None):
+                    elif (
+                        carrinho_old.modalidade is ModalidadePedidoAtendimento.ENTREGA
+                        and carrinho_old.entrega is None
+                        and carrinho_old.endereco_sugerido is not None
+                        and not carrinho_old.endereco_confirmado
+                    ):
+                        estado_old = (
+                            EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
+                        )
+                    elif (
+                        carrinho_old.modalidade is ModalidadePedidoAtendimento.ENTREGA
+                        and carrinho_old.entrega is None
+                    ):
                         estado_old = EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
                     elif carrinho_old.pagamento is None:
                         estado_old = EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO
@@ -2411,8 +3029,10 @@ class RuntimeCanalWhatsAppV1:
                         estado_old = EstadoAtendimento.AGUARDANDO_CONFIRMACAO_CLIENTE
                     previous = ResultadoRuntimeAssistente(
                         contexto=previous.contexto,
-                        resultado=replace(previous.resultado, estado=estado_old,
-                            handoff_motivo=None))
+                        resultado=replace(
+                            previous.resultado, estado=estado_old, handoff_motivo=None
+                        ),
+                    )
         finally:
             db.close()
 
@@ -2420,8 +3040,7 @@ class RuntimeCanalWhatsAppV1:
         # pendente guardada no estado é reenviada nesta mensagem.
         envio_pendente = (
             previous is not None
-            and dict(previous.resultado.auditoria).get("envio_pendente")
-            == "1"
+            and dict(previous.resultado.auditoria).get("envio_pendente") == "1"
         )
         mensagem_pendente = (
             previous.resultado.mensagem.strip() if envio_pendente else ""
@@ -2478,8 +3097,7 @@ class RuntimeCanalWhatsAppV1:
         elif mensagem.tipo == "audio":
             if (
                 previous is not None
-                and previous.resultado.estado
-                is EstadoAtendimento.HANDOFF_HUMANO
+                and previous.resultado.estado is EstadoAtendimento.HANDOFF_HUMANO
             ):
                 runtime_atual = ResultadoRuntimeAssistente(
                     contexto=previous.contexto,
@@ -2499,19 +3117,22 @@ class RuntimeCanalWhatsAppV1:
                             conversa_id=conversa_id,
                             mensagem_id=mensagem.mensagem_id,
                             identificador_cliente=mensagem.remetente,
-                            audio=audio, mime_type=mime_type,
+                            audio=audio,
+                            mime_type=mime_type,
                             nome_publico=nome_publico,
                         )
                     else:
                         texto = self._runtime.transcrever_audio(
                             contexto_solicitante=contexto,
                             mensagem_id=mensagem.mensagem_id,
-                            audio=audio, mime_type=mime_type,
+                            audio=audio,
+                            mime_type=mime_type,
                         )
                         if not (texto or "").strip():
                             raise ValueError("transcricao_audio_vazia")
                         runtime_atual = self._avancar(
-                            runtime=previous, texto=texto,
+                            runtime=previous,
+                            texto=texto,
                             recipient=mensagem.remetente,
                             mensagem_id=mensagem.mensagem_id,
                             nome_publico=nome_publico,
@@ -2520,13 +3141,19 @@ class RuntimeCanalWhatsAppV1:
                 except Exception:  # noqa: BLE001 - áudio nunca cala
                     # Áudio incompreensível nunca cala nem vira handoff direto.
                     base = previous or _runtime_inicial_sem_ia(
-                        contexto=contexto, conversa_id=conversa_id, mensagem="")
+                        contexto=contexto, conversa_id=conversa_id, mensagem=""
+                    )
                     runtime_atual = ResultadoRuntimeAssistente(
                         contexto=base.contexto,
-                        resultado=replace(base.resultado, mensagem=(
-                            "Não consegui entender o áudio. Pode repetir ou "
-                            "escrever seu pedido? Se preferir, peça o link do "
-                            "cardápio que eu mando.")))
+                        resultado=replace(
+                            base.resultado,
+                            mensagem=(
+                                "Não consegui entender o áudio. Pode repetir ou "
+                                "escrever seu pedido? Se preferir, peça o link do "
+                                "cardápio que eu mando."
+                            ),
+                        ),
+                    )
         elif (
             previous is not None
             and previous.resultado.estado is EstadoAtendimento.HANDOFF_HUMANO
@@ -2628,10 +3255,13 @@ class RuntimeCanalWhatsAppV1:
                 envelope.unidade_id,
                 envelope.idempotency_key,
             ):
-                if db.get(
-                    InboxEventoORM,
-                    (tenant_id, unidade_id, str(envelope.idempotency_key)),
-                ) is None:
+                if (
+                    db.get(
+                        InboxEventoORM,
+                        (tenant_id, unidade_id, str(envelope.idempotency_key)),
+                    )
+                    is None
+                ):
                     inbox.registrar(envelope)
                 inbox.marcar_processada(
                     envelope.tenant_id,
@@ -2661,8 +3291,7 @@ class RuntimeCanalWhatsAppV1:
                 outbound_id=None,
                 estado=runtime_atual.resultado.estado.value,
                 handoff=(
-                    runtime_atual.resultado.estado
-                    is EstadoAtendimento.HANDOFF_HUMANO
+                    runtime_atual.resultado.estado is EstadoAtendimento.HANDOFF_HUMANO
                 ),
             )
         try:
@@ -2672,7 +3301,7 @@ class RuntimeCanalWhatsAppV1:
                 idempotency_key=f"reply:{mensagem.mensagem_id}",
             )
         except ErroProvedorExterno:
-            # Nunca silêncio (Fase A, regressão Gorete 01:19): falha de
+            # Nunca silêncio (Fase A, regressão de cliente fictício): falha de
             # envio NÃO derruba para handoff-silêncio. Mantém o estado
             # operacional, marca o envio como pendente e a próxima
             # mensagem do cliente reenvia a pergunta que não chegou.
@@ -2746,8 +3375,7 @@ class RuntimeCanalWhatsAppV1:
                 outbound_id=None,
                 estado=runtime_atual.resultado.estado.value,
                 handoff=(
-                    runtime_atual.resultado.estado
-                    is EstadoAtendimento.HANDOFF_HUMANO
+                    runtime_atual.resultado.estado is EstadoAtendimento.HANDOFF_HUMANO
                 ),
             )
 

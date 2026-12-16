@@ -662,3 +662,13 @@ Nenhum cliente real, trial, assinatura, billing real, usuário de homologação,
 - **PENDÊNCIA EXTERNA**: homologar jornada de WhatsApp Evolution com tenant/unidade reais autorizados, sugestão → aceite/recusa → novo carrinho → confirmação → checkout → auditoria. Não confundir código implantado com homologação real.
 - **PENDÊNCIA DOCUMENTAL/COMERCIAL**: conferir descrição pública do upsell nas páginas FM Tecnologia/Kordena; não alegar homologação real inexistente.
 - Continuam válidos os gates individualizados de billing real, legal, suporte, trial público, go/no-go e NFCore diferido; não promover `KORDENA_V1_COMMERCIAL_READY` por inferência.
+
+---
+
+## Atendente WhatsApp — CEP + número com confirmação (16/12/2026)
+
+- Branch `fix/atendente-endereco-cep-numero` sobre `production@5ee8dd6`.
+- Entrega pede CEP + número; Maps da plataforma só sugere candidato único exato/completo/ROOFTOP; cotação somente após confirmação explícita do cliente.
+- Parcial/ambíguo/divergente/indisponível: fail-closed, sem cotar, pedindo só o dado faltante. Consulta postal envia só o CEP e a rua é ajuda, nunca prova.
+- Gate offline (dados fictícios): 184 testes da atendente/Maps/simulador + 14 fitness comercial verdes; Ruff limpo nos arquivos alterados.
+- Pendência: prova real controlada autorizada pós-merge/deploy em número dedicado/tenant autorizado. Não declarar homologado antes disso.

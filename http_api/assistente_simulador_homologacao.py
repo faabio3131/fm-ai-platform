@@ -6,7 +6,6 @@ from pathlib import Path
 from traceback import extract_tb
 import os
 import re
-import requests
 from time import perf_counter
 from collections.abc import Callable
 from uuid import uuid4
@@ -28,6 +27,7 @@ from core.ai_router import (
 from core.seguranca.erros import ErroSeguranca
 from core.integracoes.google_maps import ErroGoogleMaps
 from core.integracoes.modelos import ErroConfiguracaoServico
+from infra.integracoes.consulta_postal import logradouro_por_cep
 from infra.integracoes.fabrica_adapters import FabricaAdaptersExternos
 from core.seguranca.permissoes import Permissao
 from core.seguranca.segredos import SecretStore
@@ -44,31 +44,9 @@ class MensagemSimulador(BaseModel):
     historico: list[str] = Field(default_factory=list, max_length=6)
 
 
-def _logradouro_por_cep(cep: str) -> dict[str, str] | None:
-    """Lookup postal complementar: apenas CEP, sem número nem dados do cliente."""
-    digitos = cep.replace("-", "")
-    if not re.fullmatch(r"\d{8}", digitos):
-        return None
-    try:
-        resposta = requests.get(
-            f"https://viacep.com.br/ws/{digitos}/json/",
-            timeout=3,
-            allow_redirects=False,
-        )
-        resposta.raise_for_status()
-        payload = resposta.json()
-    except (requests.RequestException, ValueError):
-        return None
-    if not isinstance(payload, dict) or payload.get("erro"):
-        return None
-    if str(payload.get("cep", "")).replace("-", "") != digitos:
-        return None
-    campos = ("logradouro", "bairro", "localidade", "uf")
-    dados = {campo: str(payload.get(campo) or "").strip()[:140] for campo in campos}
-    if not dados["logradouro"] or not dados["localidade"] or not dados["uf"]:
-        return None
-    return dados
-
+# Compatibilidade: implementação compartilhada envia somente o CEP
+# e trata a rua retornada como ajuda, nunca prova do imóvel.
+_logradouro_por_cep = logradouro_por_cep
 
 def build_assistente_simulador_router(
     *, session_factory: Callable[[], Session],

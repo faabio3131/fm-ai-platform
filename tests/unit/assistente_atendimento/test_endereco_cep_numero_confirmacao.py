@@ -1,0 +1,396 @@
+"""Fluxo CEP + número -> sugestão Maps -> confirmação -> cotação.
+
+Somente dados fictícios. O adaptador de consulta é um fake que registra
+chamadas; a cotação também é registrada para provar que ela só acontece
+depois do aceite explícito do cliente.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime, timezone
+from decimal import Decimal
+
+import pytest
+
+from application.assistente_atendimento_runtime import ResultadoRuntimeAssistente
+from application.assistente_channel_runtime import (
+    RuntimeCanalWhatsAppV1,
+    _desserializar_carrinho,
+    _serializar_carrinho,
+)
+from core.assistente_atendimento.atendimento_modelos import (
+    CarrinhoAtendimento,
+    EnderecoSugeridoAtendimento,
+    EstadoAtendimento,
+    ItemCarrinhoAtendimento,
+    ModalidadePedidoAtendimento,
+    ResultadoAtendimento,
+)
+from core.assistente_atendimento.atendimento_servicos import (
+    ServicoAssistenteAtendimento,
+)
+from core.assistente_atendimento.contexto import (
+    ClienteAtendimento,
+    ContextoAtendimento,
+    TipoClienteAtendimento,
+)
+from core.assistente_atendimento.erros import ErroAssistenteAtendimento
+from core.seguranca.contexto import ContextoExecucao
+
+TENANT = "tenant-ficticio"
+UNIDADE = "unidade-ficticia"
+CEP = "99999000"
+NUMERO = "123"
+
+
+def _sugestao(*, numero=NUMERO, tenant_id=TENANT, unidade_id=UNIDADE):
+    return EnderecoSugeridoAtendimento(
+        tenant_id=tenant_id,
+        unidade_id=unidade_id,
+        cep=CEP,
+        numero=numero,
+        logradouro="Rua das Palmeiras Fictícia",
+        bairro="Jardim Exemplo",
+        cidade="Cidade Exemplo",
+        uf="SP",
+        endereco_formatado=(
+            f"Rua das Palmeiras Fictícia, {numero}, Jardim Exemplo, "
+            "Cidade Exemplo - SP, 99999-000"
+        ),
+        place_id="place-ficticio",
+    )
+
+
+def _contexto():
+    return ContextoAtendimento(
+        contexto_execucao=ContextoExecucao(
+            tenant_id=TENANT,
+            unidade_id=UNIDADE,
+            usuario_id="agente-ficticio",
+            papeis=frozenset(),
+            permissoes=frozenset(),
+            correlation_id="corr-ficticia",
+            solicitado_em=datetime.now(timezone.utc),
+            origem="teste.ficticio",
+            unidades_permitidas=frozenset({UNIDADE}),
+        ),
+        conversa_id="conv-ficticia",
+        canal="whatsapp",
+        cliente=ClienteAtendimento(
+            tipo=TipoClienteAtendimento.CONHECIDO,
+            cliente_ref="cliente-ficticio",
+        ),
+    )
+
+
+def _carrinho(**extra):
+    campos = {
+        "tenant_id": TENANT,
+        "unidade_id": UNIDADE,
+        "conversa_id": "conv-ficticia",
+        "mensagem_id": "m1",
+        "itens": (
+            ItemCarrinhoAtendimento(
+                produto_id="prod-ficticio",
+                nome_produto="Pizza Exemplo",
+                quantidade=1,
+                preco_unitario=Decimal("40.00"),
+            ),
+        ),
+        "fingerprint": "fp-ficticio",
+        "modalidade": ModalidadePedidoAtendimento.ENTREGA,
+    }
+    campos.update(extra)
+    return CarrinhoAtendimento(**campos)
+
+
+def _runtime(estado=EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA, **kwargs):
+    return ResultadoRuntimeAssistente(
+        contexto=_contexto(),
+        resultado=ResultadoAtendimento(
+            estado=estado,
+            mensagem=kwargs.pop("mensagem", "pergunta"),
+            carrinho=kwargs.pop("carrinho", _carrinho()),
+            auditoria=kwargs.pop("auditoria", ()),
+        ),
+    )
+
+
+class CheckoutFake:
+    def executar(self, **_kwargs):  # pragma: no cover
+        raise AssertionError("checkout não deveria executar")
+
+
+class HandoffFake:
+    def registrar(self, **_kwargs):
+        return None
+
+
+class RuntimeFake:
+    def __init__(self, *, erro_consulta=None):
+        self.consultas = []
+        self.cotacoes = []
+        self.erro_consulta = erro_consulta
+
+    def aplicar_dados_coletados(self, *, runtime_anterior, **kwargs):
+        servico = ServicoAssistenteAtendimento(
+            checkout=CheckoutFake(), handoff=HandoffFake()
+        )
+        return ResultadoRuntimeAssistente(
+            contexto=runtime_anterior.contexto,
+            resultado=servico.aplicar_dados_coletados(
+                resultado=runtime_anterior.resultado,
+                modalidade=kwargs.get("modalidade"),
+                endereco_texto=kwargs.get("endereco_texto"),
+                pagamento=kwargs.get("pagamento"),
+                troco_para=kwargs.get("troco_para"),
+            ),
+        )
+
+    def consultar_endereco_entrega(
+        self, *, runtime_anterior, cep, numero, endereco_texto=None
+    ):
+        self.consultas.append((cep, numero, endereco_texto))
+        if self.erro_consulta:
+            raise ErroAssistenteAtendimento(self.erro_consulta)
+        return _sugestao(numero=numero)
+
+    def cotar_entrega(self, *, runtime_anterior, endereco_texto, cep):
+        self.cotacoes.append((endereco_texto, cep))
+        return ResultadoRuntimeAssistente(
+            contexto=runtime_anterior.contexto,
+            resultado=replace(
+                runtime_anterior.resultado,
+                estado=EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO,
+                mensagem="Taxa calculada. Como você prefere pagar?",
+            ),
+        )
+
+
+def _canal(fake):
+    return RuntimeCanalWhatsAppV1(lambda: None, runtime=fake, handoff=HandoffFake())
+
+
+def _avancar(canal, runtime, texto):
+    return canal._avancar(
+        runtime=runtime,
+        texto=texto,
+        recipient="5511999999999",
+        mensagem_id="m-teste",
+    )
+
+
+def test_cep_e_numero_juntos_consulta_maps_e_aguarda_confirmacao_sem_cotar():
+    fake = RuntimeFake()
+    atual = _avancar(_canal(fake), _runtime(), "99999-000 número 123")
+
+    assert fake.consultas == [(CEP, NUMERO, None)]
+    assert fake.cotacoes == []
+    assert atual.resultado.estado is (
+        EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
+    )
+    assert atual.resultado.mensagem.startswith(
+        "Encontrei: Rua das Palmeiras Fictícia, 123, Jardim Exemplo, "
+        "Cidade Exemplo/SP. É esse o endereço de entrega?"
+    )
+    assert "1. Sim, confirmar" in atual.resultado.mensagem
+    assert "2. Não, corrigir" in atual.resultado.mensagem
+    assert atual.resultado.carrinho.entrega is None
+    assert atual.resultado.carrinho.endereco_confirmado is False
+
+
+def test_cep_depois_numero_puro_nao_confunde_com_opcao_do_cardapio():
+    fake = RuntimeFake()
+    canal = _canal(fake)
+    atual = _avancar(canal, _runtime(), "99999-000")
+    assert fake.consultas == []
+    assert "número do imóvel" in atual.resultado.mensagem
+
+    atual = _avancar(canal, atual, "123")
+    assert fake.consultas == [(CEP, NUMERO, None)]
+    assert fake.cotacoes == []
+    assert atual.resultado.estado is (
+        EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
+    )
+
+
+def test_numero_depois_cep_em_mensagens_separadas():
+    fake = RuntimeFake()
+    canal = _canal(fake)
+    atual = _avancar(canal, _runtime(), "número 123")
+    assert "CEP" in atual.resultado.mensagem
+    atual = _avancar(canal, atual, "99999000")
+    assert fake.consultas == [(CEP, NUMERO, None)]
+    assert fake.cotacoes == []
+
+
+@pytest.mark.parametrize(
+    "resposta", ["sim", "Sim, confirmar", "é esse mesmo", "está correto", "1"]
+)
+def test_confirmacao_em_outro_turno_so_entao_cota(resposta):
+    fake = RuntimeFake()
+    canal = _canal(fake)
+    atual = _avancar(canal, _runtime(), "99999-000, 123")
+    assert fake.cotacoes == []
+
+    atual = _avancar(canal, atual, resposta)
+    assert len(fake.cotacoes) == 1
+    assert fake.cotacoes[0][1] == CEP
+    assert "Rua das Palmeiras Fictícia, 123" in fake.cotacoes[0][0]
+    assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO
+    assert atual.resultado.carrinho.endereco_confirmado is True
+    assert atual.resultado.carrinho.endereco_sugerido is None
+
+
+def test_recusa_descarta_sugestao_e_reaproveita_cep_para_correcao():
+    fake = RuntimeFake()
+    canal = _canal(fake)
+    atual = _avancar(canal, _runtime(), "99999-000 número 123")
+    atual = _avancar(canal, atual, "Não, corrigir")
+
+    assert fake.cotacoes == []
+    assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
+    assert atual.resultado.carrinho.endereco_sugerido is None
+    assert atual.resultado.carrinho.endereco_cep_solicitado == CEP
+
+    atual = _avancar(canal, atual, "número 124")
+    assert fake.consultas[-1] == (CEP, "124", None)
+    assert "124" in atual.resultado.mensagem
+    assert fake.cotacoes == []
+
+
+def test_correcao_na_confirmacao_consulta_novo_numero_sem_cotar_antigo():
+    fake = RuntimeFake()
+    canal = _canal(fake)
+    atual = _avancar(canal, _runtime(), "99999-000 número 123")
+    atual = _avancar(canal, atual, "não, o número é 124")
+
+    assert fake.consultas[-1] == (CEP, "124", None)
+    assert fake.cotacoes == []
+    assert atual.resultado.carrinho.endereco_sugerido.numero == "124"
+
+
+@pytest.mark.parametrize(
+    "erro",
+    [
+        "endereco_maps_ambiguo",
+        "endereco_maps_parcial",
+        "endereco_maps_numero_divergente",
+        "endereco_maps_indisponivel",
+    ],
+)
+def test_resultado_nao_conclusivo_pede_rua_preservando_cep_e_numero(erro):
+    fake = RuntimeFake(erro_consulta=erro)
+    atual = _avancar(_canal(fake), _runtime(), "99999-000 número 123")
+
+    assert fake.consultas == [(CEP, NUMERO, None)]
+    assert fake.cotacoes == []
+    assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
+    assert atual.resultado.carrinho.endereco_cep_solicitado == CEP
+    assert atual.resultado.carrinho.endereco_numero_solicitado == NUMERO
+    assert atual.resultado.carrinho.endereco_sugerido is None
+    assert "Já tenho o CEP e o número. Qual é a rua?" in atual.resultado.mensagem
+
+
+def test_sim_generico_fora_da_confirmacao_nao_confirma_sugestao_antiga():
+    fake = RuntimeFake()
+    runtime = _runtime(
+        carrinho=_carrinho(endereco_sugerido=_sugestao()),
+        auditoria=(("endereco_salvo_ofertado", "1"),),
+    )
+    atual = _avancar(_canal(fake), runtime, "sim")
+
+    assert fake.cotacoes == []
+    assert atual.resultado.carrinho.endereco_sugerido is None
+    assert "CEP" in atual.resultado.mensagem
+
+
+def test_sugestao_serializa_e_isolamento_bloqueia_outra_unidade():
+    carrinho = _carrinho(
+        endereco_cep_solicitado=CEP,
+        endereco_numero_solicitado=NUMERO,
+        endereco_sugerido=_sugestao(),
+    )
+    restaurado = _desserializar_carrinho(_serializar_carrinho(carrinho))
+    assert restaurado.endereco_sugerido == carrinho.endereco_sugerido
+    assert restaurado.endereco_cep_solicitado == CEP
+    assert restaurado.endereco_numero_solicitado == NUMERO
+
+    fake = RuntimeFake()
+    carrinho_adulterado = _carrinho()
+    # Simula estado restaurado/adulterado que contornou o construtor:
+    # o canal precisa falhar fechado mesmo assim.
+    object.__setattr__(
+        carrinho_adulterado,
+        "endereco_sugerido",
+        _sugestao(unidade_id="outra-unidade-ficticia"),
+    )
+    runtime = _runtime(
+        EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA,
+        carrinho=carrinho_adulterado,
+    )
+    atual = _avancar(_canal(fake), runtime, "sim")
+    assert fake.cotacoes == []
+    assert atual.resultado.carrinho.endereco_sugerido is None
+    assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
+
+
+def test_e_no_numero_apos_cep_consulta_sem_cotar():
+    fake = RuntimeFake()
+    canal = _canal(fake)
+    atual = _avancar(canal, _runtime(), "99999-000")
+    atual = _avancar(canal, atual, "é no 123")
+    assert fake.consultas[-1][1] == NUMERO
+    assert fake.cotacoes == []
+    assert atual.resultado.estado is (
+        EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
+    )
+
+
+def test_sim_de_versao_antiga_nao_cota():
+    fake = RuntimeFake()
+    canal = _canal(fake)
+    atual = _avancar(canal, _runtime(), "99999-000 número 123")
+    sugestao = atual.resultado.carrinho.endereco_sugerido
+    assert sugestao.versao
+    # Carrinho mudou depois da proposta: aceite antigo não vale.
+    adulterado = replace(
+        atual,
+        resultado=replace(
+            atual.resultado,
+            carrinho=replace(
+                atual.resultado.carrinho, fingerprint="fp-outra-versao"
+            ),
+        ),
+    )
+    atual = _avancar(canal, adulterado, "sim")
+    assert fake.cotacoes == []
+    assert atual.resultado.estado is (
+        EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
+    )
+
+
+def test_handoff_preserva_sugestao_e_devolucao_retoma_confirmacao():
+    from application.assistente_atendimento_admin import (
+        _estado_runtime_devolvido,
+    )
+    from application.assistente_channel_runtime import (
+        _serializar_runtime,
+    )
+
+    fake = RuntimeFake()
+    canal = _canal(fake)
+    atual = _avancar(canal, _runtime(), "99999-000 número 123")
+    payload = _serializar_runtime(atual)
+    payload["resultado"]["estado"] = "handoff_humano"
+    devolvido, estado = _estado_runtime_devolvido(payload)
+    assert estado == (
+        EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA.value
+    )
+    assert "É esse o endereço de entrega?" in (
+        devolvido["resultado"]["mensagem"]
+    )
+    sugerido = devolvido["resultado"]["carrinho"]["endereco_sugerido"]
+    assert sugerido["versao"]
+    assert fake.cotacoes == []
