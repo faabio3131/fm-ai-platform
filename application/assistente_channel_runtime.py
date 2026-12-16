@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -82,6 +84,8 @@ from infra.seguranca.auditoria_sqlalchemy import RepositorioAuditoriaSQLAlchemy
 from infra.transacoes.uow import UnitOfWorkV1
 
 SessionFactory = Callable[[], Session]
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -568,11 +572,16 @@ def _extrair_dados(texto: str) -> dict[str, object]:
     normalizado = texto.casefold()
     modalidade = _modalidade(texto)
     endereco = None
-    if _cep(texto) is not None or any(
-        termo in normalizado for termo in _TERMOS_ENDERECO
+    # P2 (16/12/2026): CEP isolado não é endereço — não pode substituir
+    # o endereço já guardado na cotação. Só vira endereço texto com
+    # termo de endereço (rua/avenida/...) ou conteúdo além do CEP.
+    sem_cep = re.sub(r"(?<!\d)\d{5}[-\s]?\d{3}(?!\d)", " ", texto)
+    tem_conteudo = len(re.findall(r"[A-Za-zÀ-ÿ]{2,}", sem_cep)) >= 2
+    if any(termo in normalizado for termo in _TERMOS_ENDERECO) or (
+        _cep(texto) is not None and tem_conteudo
     ):
         endereco = texto.strip()
-        if modalidade is None and endereco is not None:
+        if modalidade is None:
             modalidade = ModalidadePedidoAtendimento.ENTREGA
     return {
         "modalidade": modalidade,
@@ -596,10 +605,96 @@ class RuntimeCanalWhatsAppV1:
         *,
         runtime: RuntimeAssistenteAtendimentoV1 | None = None,
         handoff: HandoffAssistenteTransacionalV1 | None = None,
+        link_cardapio_resolver: Callable[[str, str], str | None] | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._runtime = runtime or RuntimeAssistenteAtendimentoV1(session_factory)
         self._handoff = handoff or HandoffAssistenteTransacionalV1(session_factory)
+        self._link_cardapio_resolver = link_cardapio_resolver
+
+    def _link_cardapio_publico(
+        self, *, tenant_id: str, unidade_id: str
+    ) -> str | None:
+        """Link do cardápio público da unidade, só se publicado.
+
+        Nunca inventa link: sem publicação ativa (ou sem public_id),
+        retorna None e a saudação segue só com o chat numerado.
+        """
+        if self._link_cardapio_resolver is not None:
+            try:
+                return self._link_cardapio_resolver(tenant_id, unidade_id)
+            except Exception:
+                logger.exception("falha ao resolver link do cardápio público")
+                return None
+        try:
+            from application.cardapio_publico import consultar_publicacao
+
+            db = self._session_factory()
+            try:
+                publicacao = consultar_publicacao(
+                    session=db, tenant_id=tenant_id, unidade_id=unidade_id
+                )
+            finally:
+                db.close()
+        except Exception:
+            logger.exception("falha ao consultar publicação do cardápio")
+            return None
+        if (
+            publicacao is None
+            or not publicacao.publicada
+            or not publicacao.public_id.strip()
+        ):
+            return None
+        base = (
+            os.getenv("FM_AI_PUBLIC_WEB_BASE_URL", "").strip().rstrip("/")
+            or "https://app.kordenaia.com.br"
+        )
+        if not base.startswith("https://"):
+            return None
+        slug = publicacao.slug.strip()
+        caminho = f"/cardapio/{publicacao.public_id}"
+        if slug:
+            caminho = f"{caminho}/{slug}"
+        return f"{base}{caminho}"
+
+    def _com_link_na_saudacao(
+        self,
+        runtime: ResultadoRuntimeAssistente,
+        *,
+        tenant_id: str,
+        unidade_id: str,
+    ) -> ResultadoRuntimeAssistente:
+        """Saudação/acolhimento com link + chat numerado como fallback."""
+        if (
+            runtime.resultado.estado
+            is not EstadoAtendimento.AGUARDANDO_ESCLARECIMENTO_PRODUTO
+            or not runtime.resultado.mensagem.strip()
+            or "/cardapio/" in runtime.resultado.mensagem
+        ):
+            return runtime
+        link = self._link_cardapio_publico(
+            tenant_id=tenant_id, unidade_id=unidade_id
+        )
+        if not link:
+            return runtime
+        mensagem = (
+            f"{runtime.resultado.mensagem}\n\n"
+            "Se preferir, peça pelo nosso cardápio digital, é rápido: "
+            f"{link}\n"
+            "Ou continue por aqui mesmo, respondendo com o número ou o "
+            "nome do item. Para falar com uma pessoa, digite *atendente*."
+        )
+        return ResultadoRuntimeAssistente(
+            contexto=runtime.contexto,
+            resultado=replace(
+                runtime.resultado,
+                mensagem=mensagem,
+                auditoria=(
+                    *runtime.resultado.auditoria,
+                    ("link_cardapio", "enviado_na_saudacao"),
+                ),
+            ),
+        )
 
     def _contexto(
         self,
@@ -1055,7 +1150,22 @@ class RuntimeCanalWhatsAppV1:
             )
 
         if estado is EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA:
-            runtime, dados = self._aplicar_extraidos(runtime, texto)
+            # P1: não gravar a modalidade pela extração antes de
+            # definir_modalidade — quem grava e avança é ele. Os demais
+            # dados ditos junto ("entrega, pix") continuam aproveitados.
+            dados = _extrair_dados(texto)
+            if (
+                _tem_dado_util({**dados, "modalidade": None})
+                and runtime.resultado.carrinho is not None
+                and hasattr(self._runtime, "aplicar_dados_coletados")
+            ):
+                runtime = self._runtime.aplicar_dados_coletados(
+                    runtime_anterior=runtime,
+                    modalidade=None,
+                    endereco_texto=dados["endereco_texto"],
+                    pagamento=dados["pagamento"],
+                    troco_para=dados["troco_para"],
+                )
             modalidade = _modalidade(texto)
             numero = _numero_escolha(texto)
             if modalidade is None and numero in {1, 2}:
@@ -1083,10 +1193,25 @@ class RuntimeCanalWhatsAppV1:
                         ),
                     ),
                 )
-            return self._runtime.definir_modalidade(
+            definido = self._runtime.definir_modalidade(
                 runtime_anterior=runtime,
                 modalidade=modalidade,
             )
+            # Endereço dito junto ("entrega na rua X") só é guardado
+            # depois que a modalidade existe no carrinho.
+            if (
+                dados["endereco_texto"]
+                and definido.resultado.carrinho is not None
+                and hasattr(self._runtime, "aplicar_dados_coletados")
+            ):
+                definido = self._runtime.aplicar_dados_coletados(
+                    runtime_anterior=definido,
+                    modalidade=None,
+                    endereco_texto=dados["endereco_texto"],
+                    pagamento=dados["pagamento"],
+                    troco_para=dados["troco_para"],
+                )
+            return definido
 
         if estado is EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA:
             normalizado = texto.casefold()
@@ -1118,11 +1243,23 @@ class RuntimeCanalWhatsAppV1:
                     contexto=runtime.contexto,
                     resultado=replace(runtime.resultado, mensagem=mensagem),
                 )
-            endereco_texto = (
-                dados["endereco_texto"]
-                or (carrinho.endereco_solicitado if carrinho else None)
-                or texto
+            # P2: endereço guardado vence CEP isolado; sem endereço
+            # nenhum, pede o endereço em vez de cotar só com o CEP.
+            endereco_texto = dados["endereco_texto"] or (
+                carrinho.endereco_solicitado if carrinho else None
             )
+            if not endereco_texto:
+                return ResultadoRuntimeAssistente(
+                    contexto=runtime.contexto,
+                    resultado=replace(
+                        runtime.resultado,
+                        mensagem=(
+                            f"Anotei o CEP {cep}. Agora me passa o "
+                            "endereço completo (rua, número e bairro) "
+                            "para eu calcular a taxa de entrega."
+                        ),
+                    ),
+                )
             if cep not in re.sub(r"\D", "", str(endereco_texto)):
                 endereco_texto = f"{endereco_texto} CEP {cep}"
             return self._runtime.cotar_entrega(
@@ -1367,16 +1504,31 @@ class RuntimeCanalWhatsAppV1:
                 )
                 # Handoff parado há 2h+ reabre: próxima mensagem começa
                 # atendimento novo com a IA em vez de silêncio eterno.
+                atualizado_em = existente.atualizado_em
+                if atualizado_em is not None and atualizado_em.tzinfo is None:
+                    atualizado_em = atualizado_em.replace(tzinfo=timezone.utc)
                 if (
                     previous.resultado.estado
                     is EstadoAtendimento.HANDOFF_HUMANO
-                    and existente.atualizado_em is not None
-                    and datetime.now(timezone.utc) - existente.atualizado_em
+                    and atualizado_em is not None
+                    and datetime.now(timezone.utc) - atualizado_em
                     >= timedelta(hours=2)
                 ):
                     previous = None
         finally:
             db.close()
+
+        # Nunca silêncio (Fase A): se o envio anterior falhou, a pergunta
+        # pendente guardada no estado é reenviada nesta mensagem.
+        envio_pendente = (
+            previous is not None
+            and dict(previous.resultado.auditoria).get("envio_pendente")
+            == "1"
+        )
+        mensagem_pendente = (
+            previous.resultado.mensagem.strip() if envio_pendente else ""
+        )
+        conversa_nova = previous is None
 
         cota_ia = None
         if mensagem.tipo in {"text", "audio"} and not (
@@ -1487,6 +1639,35 @@ class RuntimeCanalWhatsAppV1:
                 motivo=f"mensagem_whatsapp_nao_suportada:{mensagem.tipo}",
             )
 
+        if conversa_nova:
+            runtime_atual = self._com_link_na_saudacao(
+                runtime_atual, tenant_id=tenant_id, unidade_id=unidade_id
+            )
+        if envio_pendente:
+            auditoria = tuple(
+                (k, v)
+                for k, v in runtime_atual.resultado.auditoria
+                if k != "envio_pendente"
+            )
+            mensagem_atual = runtime_atual.resultado.mensagem.strip()
+            if not mensagem_atual:
+                # Nem em handoff o cliente fica no vácuo depois de uma
+                # falha nossa: reenvia a pergunta que não chegou.
+                mensagem_final = mensagem_pendente
+            else:
+                mensagem_final = (
+                    "Desculpe a demora, tive um problema aqui e minha "
+                    f"mensagem anterior não chegou. {mensagem_atual}"
+                )
+            runtime_atual = ResultadoRuntimeAssistente(
+                contexto=runtime_atual.contexto,
+                resultado=replace(
+                    runtime_atual.resultado,
+                    mensagem=mensagem_final,
+                    auditoria=auditoria,
+                ),
+            )
+
         checkout = runtime_atual.resultado.checkout
         db = self._session_factory()
         uow = UnitOfWorkV1.adotar_session(db)
@@ -1583,9 +1764,34 @@ class RuntimeCanalWhatsAppV1:
                 idempotency_key=f"reply:{mensagem.mensagem_id}",
             )
         except ErroProvedorExterno:
-            handoff_runtime = self._handoff_resultado(
-                runtime=runtime_atual,
-                motivo="falha_envio_whatsapp_reconciliacao_obrigatoria",
+            # Nunca silêncio (Fase A, regressão Gorete 01:19): falha de
+            # envio NÃO derruba para handoff-silêncio. Mantém o estado
+            # operacional, marca o envio como pendente e a próxima
+            # mensagem do cliente reenvia a pergunta que não chegou.
+            # Silêncio só quando humano assumiu de verdade.
+            logger.exception(
+                "falha ao enviar resposta WhatsApp tenant=%s unidade=%s "
+                "mensagem=%s estado=%s",
+                tenant_id,
+                unidade_id,
+                mensagem.mensagem_id,
+                runtime_atual.resultado.estado.value,
+            )
+            falhas = _tentativas(runtime_atual, "falhas_envio") + 1
+            pendente_runtime = ResultadoRuntimeAssistente(
+                contexto=runtime_atual.contexto,
+                resultado=replace(
+                    runtime_atual.resultado,
+                    auditoria=(
+                        *(
+                            (k, v)
+                            for k, v in runtime_atual.resultado.auditoria
+                            if k not in {"envio_pendente", "falhas_envio"}
+                        ),
+                        ("envio_pendente", "1"),
+                        ("falhas_envio", str(falhas)),
+                    ),
+                ),
             )
             db = self._session_factory()
             uow = UnitOfWorkV1.adotar_session(db)
@@ -1602,8 +1808,8 @@ class RuntimeCanalWhatsAppV1:
                         canal="whatsapp",
                         recipient=mensagem.remetente,
                         conversa_id=atual.conversa_id,
-                        estado=EstadoAtendimento.HANDOFF_HUMANO.value,
-                        state=_serializar_runtime(handoff_runtime),
+                        estado=runtime_atual.resultado.estado.value,
+                        state=_serializar_runtime(pendente_runtime),
                         pedido_id=atual.pedido_id,
                         pagamento_id=atual.pagamento_id,
                         entrega_id=atual.entrega_id,
@@ -1616,8 +1822,8 @@ class RuntimeCanalWhatsAppV1:
                     session=db,
                     contexto=contexto,
                     mensagem_id=mensagem.mensagem_id,
-                    resultado="falha_canal_handoff",
-                    estado=EstadoAtendimento.HANDOFF_HUMANO.value,
+                    resultado="falha_envio_reenvio_pendente",
+                    estado=runtime_atual.resultado.estado.value,
                     provedor=adapter.provedor,
                 )
                 uow.commit()
@@ -1630,8 +1836,11 @@ class RuntimeCanalWhatsAppV1:
                 mensagem_id=mensagem.mensagem_id,
                 duplicada=False,
                 outbound_id=None,
-                estado=EstadoAtendimento.HANDOFF_HUMANO.value,
-                handoff=True,
+                estado=runtime_atual.resultado.estado.value,
+                handoff=(
+                    runtime_atual.resultado.estado
+                    is EstadoAtendimento.HANDOFF_HUMANO
+                ),
             )
 
         db = self._session_factory()
