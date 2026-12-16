@@ -773,6 +773,8 @@ class RuntimeCanalWhatsAppV1:
         texto: str,
         recipient: str,
         mensagem_id: str,
+        nome_publico: str = "atendente virtual",
+        contexto_solicitante: ContextoExecucao | None = None,
     ) -> ResultadoRuntimeAssistente:
         if _pede_humano(texto):
             if runtime.resultado.estado is EstadoAtendimento.CHECKOUT_REGISTRADO:
@@ -802,6 +804,45 @@ class RuntimeCanalWhatsAppV1:
             )
 
         estado = runtime.resultado.estado
+        if estado is EstadoAtendimento.AGUARDANDO_ESCLARECIMENTO_PRODUTO:
+            # Reinterpreta a resposta com o contexto já resolvido (itens,
+            # modalidade, endereço) preservado na auditoria do esclarecimento.
+            pendente = next(
+                (
+                    valor
+                    for chave, valor in runtime.resultado.auditoria
+                    if chave == "pedido_pendente"
+                ),
+                None,
+            )
+            mensagem = (
+                f"Pedido em andamento: {pendente}. "
+                f"O cliente respondeu ao esclarecimento: {texto}"
+                if pendente
+                else texto
+            )
+            novo = self._runtime.interpretar_texto(
+                contexto_solicitante=contexto_solicitante or runtime.contexto.contexto_execucao,
+                conversa_id=runtime.contexto.conversa_id,
+                mensagem_id=mensagem_id,
+                identificador_cliente=recipient,
+                mensagem=mensagem,
+                nome_publico=nome_publico,
+            )
+            # Fail-closed: item continua ambíguo/inexistente após a lista de
+            # opções reais já ter sido apresentada uma vez.
+            anterior = dict(runtime.resultado.auditoria).get("esclarecimento")
+            atual = dict(novo.resultado.auditoria).get("esclarecimento")
+            if (
+                anterior in {"produto_ambiguo", "produto_nao_encontrado"}
+                and atual in {"produto_ambiguo", "produto_nao_encontrado"}
+            ):
+                return self._handoff_resultado(
+                    runtime=novo,
+                    motivo="produto_nao_resolvido_apos_esclarecimento",
+                )
+            return novo
+
         if estado is EstadoAtendimento.AGUARDANDO_RESPOSTA_OFERTA:
             resposta = " ".join(re.sub(r"[,.!?]+", " ", texto.casefold()).split())
             if resposta in {"não", "nao", "não obrigado", "nao obrigado", "dispenso",
@@ -1148,6 +1189,8 @@ class RuntimeCanalWhatsAppV1:
                     texto=texto,
                     recipient=mensagem.remetente,
                     mensagem_id=mensagem.mensagem_id,
+                    nome_publico=nome_publico,
+                    contexto_solicitante=contexto,
                 )
         elif mensagem.tipo == "audio":
             if mensagem.media_id is None:
@@ -1178,6 +1221,8 @@ class RuntimeCanalWhatsAppV1:
                     texto=texto,
                     recipient=mensagem.remetente,
                     mensagem_id=mensagem.mensagem_id,
+                    nome_publico=nome_publico,
+                    contexto_solicitante=contexto,
                 )
         else:
             if previous is None:
