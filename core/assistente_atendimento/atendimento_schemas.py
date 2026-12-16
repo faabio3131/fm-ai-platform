@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal, InvalidOperation
 from typing import Any
+
+from core.pagamentos.modelos import MetodoPagamento
 
 from .atendimento_modelos import (
     IntencaoAtendimento,
@@ -22,6 +25,17 @@ _CHAVES_RAIZ = frozenset(
     }
 )
 _CHAVES_ITEM = frozenset({"nome_produto", "quantidade"})
+# Campos opcionais já coletados na conversa (modelo propõe, domínio valida).
+_CHAVES_OPCIONAIS = frozenset({"pagamento", "troco_para"})
+_PAGAMENTOS_ACEITOS = frozenset(
+    {
+        MetodoPagamento.PIX,
+        MetodoPagamento.CARTAO_CREDITO,
+        MetodoPagamento.CARTAO_DEBITO,
+        MetodoPagamento.DINHEIRO,
+        MetodoPagamento.PAGAMENTO_NA_ENTREGA,
+    }
+)
 
 
 def _objeto(valor: Any, codigo: str) -> dict[str, Any]:
@@ -45,7 +59,8 @@ def parse_intencao_atendimento(raw: str) -> IntencaoAtendimento:
     except (json.JSONDecodeError, TypeError) as exc:
         raise ErroAssistenteAtendimento("schema_atendimento_invalido") from exc
 
-    if frozenset(payload) != _CHAVES_RAIZ:
+    chaves = frozenset(payload)
+    if not _CHAVES_RAIZ <= chaves or not chaves <= _CHAVES_RAIZ | _CHAVES_OPCIONAIS:
         raise ErroAssistenteAtendimento(
             "schema_atendimento_invalido",
             "campos raiz divergentes",
@@ -102,6 +117,30 @@ def parse_intencao_atendimento(raw: str) -> IntencaoAtendimento:
                 "schema_item_atendimento_invalido"
             ) from exc
 
+    pagamento = None
+    pagamento_raw = payload.get("pagamento")
+    if pagamento_raw is not None:
+        if not isinstance(pagamento_raw, str):
+            raise ErroAssistenteAtendimento("pagamento_atendimento_invalido")
+        try:
+            pagamento = MetodoPagamento(pagamento_raw.strip().casefold())
+        except ValueError as exc:
+            raise ErroAssistenteAtendimento(
+                "pagamento_atendimento_invalido"
+            ) from exc
+        if pagamento not in _PAGAMENTOS_ACEITOS:
+            raise ErroAssistenteAtendimento("pagamento_atendimento_invalido")
+
+    troco_para = None
+    troco_raw = payload.get("troco_para")
+    if troco_raw is not None:
+        if isinstance(troco_raw, bool) or not isinstance(troco_raw, (int, float, str)):
+            raise ErroAssistenteAtendimento("valor_para_troco_invalido")
+        try:
+            troco_para = Decimal(str(troco_raw).replace(",", "."))
+        except InvalidOperation as exc:
+            raise ErroAssistenteAtendimento("valor_para_troco_invalido") from exc
+
     try:
         return IntencaoAtendimento(
             cliente_nome=cliente_nome,
@@ -109,6 +148,8 @@ def parse_intencao_atendimento(raw: str) -> IntencaoAtendimento:
             resposta_cliente=resposta,
             modalidade=modalidade,
             endereco_texto=endereco_raw,
+            pagamento=pagamento,
+            troco_para=troco_para,
         )
     except ValueError as exc:
         raise ErroAssistenteAtendimento("schema_atendimento_invalido") from exc

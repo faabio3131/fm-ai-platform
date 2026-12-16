@@ -12,7 +12,7 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import NAMESPACE_URL, uuid5
 
@@ -40,6 +40,7 @@ from core.assistente_atendimento.atendimento_modelos import (
     ResultadoCheckoutAssistente,
     SugestaoProdutoAtendimento,
 )
+from core.assistente_atendimento.atendimento_servicos import OPCOES_PAGAMENTO
 from core.assistente_atendimento.contexto import (
     ClienteAtendimento,
     ContextoAtendimento,
@@ -178,6 +179,7 @@ def _serializar_carrinho(carrinho: CarrinhoAtendimento | None):
         "endereco_solicitado": carrinho.endereco_solicitado,
         "entrega": entrega,
         "pagamento": pagamento,
+        "cliente_nome": carrinho.cliente_nome,
     }
 
 
@@ -234,6 +236,9 @@ def _desserializar_carrinho(payload) -> CarrinhoAtendimento | None:
         ),
         entrega=entrega,
         pagamento=pagamento,
+        cliente_nome=(
+            str(payload["cliente_nome"]) if payload.get("cliente_nome") else None
+        ),
     )
 
 
@@ -494,6 +499,94 @@ def _mensagem_snapshot(snapshot: SnapshotOperacionalAssistente) -> str:
         "Não vou estimar prazo novo sem uma fonte operacional que o confirme."
     )
     return " ".join(partes)
+
+
+def _numero_escolha(texto: str) -> int | None:
+    """Resposta só com número (ex.: "1", "opção 2") para listas numeradas."""
+    normalizado = " ".join(texto.casefold().strip().split())
+    match = re.fullmatch(
+        r"(?:op[cç][aã]o\s+|n[uú]mero\s+|item\s+)?(\d{1,2})\s*[.)]?",
+        normalizado,
+    )
+    return int(match.group(1)) if match else None
+
+
+def _opcoes_numeradas(runtime: ResultadoRuntimeAssistente) -> list[list[str]]:
+    bruto = next(
+        (
+            valor
+            for chave, valor in runtime.resultado.auditoria
+            if chave == "opcoes_numeradas"
+        ),
+        None,
+    )
+    if not bruto:
+        return []
+    try:
+        opcoes = json.loads(bruto)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    return [
+        [str(opcao[0]), str(opcao[1])]
+        for opcao in opcoes
+        if isinstance(opcao, (list, tuple)) and len(opcao) == 2
+    ]
+
+
+def _tentativas(runtime: ResultadoRuntimeAssistente, chave: str) -> int:
+    valor = next(
+        (v for k, v in runtime.resultado.auditoria if k == chave), "0"
+    )
+    try:
+        return int(valor)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _com_tentativa(
+    runtime: ResultadoRuntimeAssistente, chave: str, mensagem: str
+) -> ResultadoRuntimeAssistente:
+    auditoria = tuple(
+        (k, v) for k, v in runtime.resultado.auditoria if k != chave
+    ) + ((chave, str(_tentativas(runtime, chave) + 1)),)
+    return ResultadoRuntimeAssistente(
+        contexto=runtime.contexto,
+        resultado=replace(
+            runtime.resultado, mensagem=mensagem, auditoria=auditoria
+        ),
+    )
+
+
+_TERMOS_ENDERECO = (
+    "rua ", "avenida", "av.", "av ", "estrada", "travessa", "alameda",
+    "rodovia", "praça", "praca",
+)
+
+
+def _extrair_dados(texto: str) -> dict[str, object]:
+    """Dados úteis informados em qualquer estado (não descartar)."""
+    normalizado = texto.casefold()
+    modalidade = _modalidade(texto)
+    endereco = None
+    if _cep(texto) is not None or any(
+        termo in normalizado for termo in _TERMOS_ENDERECO
+    ):
+        endereco = texto.strip()
+        if modalidade is None and endereco is not None:
+            modalidade = ModalidadePedidoAtendimento.ENTREGA
+    return {
+        "modalidade": modalidade,
+        "endereco_texto": endereco,
+        "pagamento": _metodo_pagamento(texto),
+        "troco_para": _troco_para(texto),
+    }
+
+
+def _tem_dado_util(dados: dict[str, object]) -> bool:
+    return any(
+        dados.get(chave) is not None
+        for chave in ("modalidade", "endereco_texto", "pagamento")
+    )
 
 
 class RuntimeCanalWhatsAppV1:
@@ -766,6 +859,24 @@ class RuntimeCanalWhatsAppV1:
             ),
         )
 
+    def _aplicar_extraidos(
+        self, runtime: ResultadoRuntimeAssistente, texto: str
+    ) -> tuple[ResultadoRuntimeAssistente, dict[str, object]]:
+        dados = _extrair_dados(texto)
+        if (
+            _tem_dado_util(dados)
+            and runtime.resultado.carrinho is not None
+            and hasattr(self._runtime, "aplicar_dados_coletados")
+        ):
+            runtime = self._runtime.aplicar_dados_coletados(
+                runtime_anterior=runtime,
+                modalidade=dados["modalidade"],
+                endereco_texto=dados["endereco_texto"],
+                pagamento=dados["pagamento"],
+                troco_para=dados["troco_para"],
+            )
+        return runtime, dados
+
     def _avancar(
         self,
         *,
@@ -776,8 +887,15 @@ class RuntimeCanalWhatsAppV1:
         nome_publico: str = "atendente virtual",
         contexto_solicitante: ContextoExecucao | None = None,
     ) -> ResultadoRuntimeAssistente:
+        estado = runtime.resultado.estado
+        if estado is EstadoAtendimento.HANDOFF_HUMANO:
+            # Humano assumiu: silêncio. Nunca repetir a transferência.
+            return ResultadoRuntimeAssistente(
+                contexto=runtime.contexto,
+                resultado=replace(runtime.resultado, mensagem=""),
+            )
         if _pede_humano(texto):
-            if runtime.resultado.estado is EstadoAtendimento.CHECKOUT_REGISTRADO:
+            if estado is EstadoAtendimento.CHECKOUT_REGISTRADO:
                 checkout = runtime.resultado.checkout
                 if checkout is not None:
                     db = self._session_factory()
@@ -803,10 +921,7 @@ class RuntimeCanalWhatsAppV1:
                 mensagem_contexto=runtime.resultado.mensagem,
             )
 
-        estado = runtime.resultado.estado
         if estado is EstadoAtendimento.AGUARDANDO_ESCLARECIMENTO_PRODUTO:
-            # Reinterpreta a resposta com o contexto já resolvido (itens,
-            # modalidade, endereço) preservado na auditoria do esclarecimento.
             pendente = next(
                 (
                     valor
@@ -815,11 +930,50 @@ class RuntimeCanalWhatsAppV1:
                 ),
                 None,
             )
+            opcoes = _opcoes_numeradas(runtime)
+            numero = _numero_escolha(texto)
+            if numero is not None and opcoes:
+                if not 1 <= numero <= len(opcoes):
+                    if _tentativas(runtime, "tentativas_escolha") >= 1:
+                        return self._handoff_resultado(
+                            runtime=runtime,
+                            motivo="produto_nao_resolvido_apos_esclarecimento",
+                        )
+                    lista = "\n".join(
+                        f"{i}. {nome} | R$ {Decimal(preco):.2f}"
+                        for i, (nome, preco) in enumerate(opcoes, start=1)
+                    )
+                    return _com_tentativa(
+                        runtime,
+                        "tentativas_escolha",
+                        "Não achei esse número nas opções. "
+                        f"Escolha uma destas:\n{lista}\n"
+                        "Responda com o número da opção ou o nome.",
+                    )
+                texto_escolha = f"quero {opcoes[numero - 1][0]}"
+            else:
+                texto_escolha = texto
             mensagem = (
                 f"Pedido em andamento: {pendente}. "
-                f"O cliente respondeu ao esclarecimento: {texto}"
+                f"O cliente respondeu ao esclarecimento: {texto_escolha}"
                 if pendente
-                else texto
+                else texto_escolha
+            )
+            contexto_conversa = (
+                f"Estado: aguardando escolha do item. "
+                f"Cliente: {runtime.contexto.cliente.tipo.value}. "
+                + (f"Pedido pendente: {pendente}. " if pendente else "")
+                + (
+                    "Opções apresentadas: "
+                    + "; ".join(
+                        f"{i}. {nome}"
+                        for i, (nome, _preco) in enumerate(opcoes, start=1)
+                    )
+                    + ". "
+                    if opcoes
+                    else ""
+                )
+                + f"Última pergunta feita: {runtime.resultado.mensagem}"
             )
             novo = self._runtime.interpretar_texto(
                 contexto_solicitante=contexto_solicitante or runtime.contexto.contexto_execucao,
@@ -828,9 +982,8 @@ class RuntimeCanalWhatsAppV1:
                 identificador_cliente=recipient,
                 mensagem=mensagem,
                 nome_publico=nome_publico,
+                contexto_conversa=contexto_conversa,
             )
-            # Fail-closed: item continua ambíguo/inexistente após a lista de
-            # opções reais já ter sido apresentada uma vez.
             anterior = dict(runtime.resultado.auditoria).get("esclarecimento")
             atual = dict(novo.resultado.auditoria).get("esclarecimento")
             if (
@@ -859,6 +1012,13 @@ class RuntimeCanalWhatsAppV1:
                 return self._runtime.responder_oferta(
                     runtime_anterior=runtime, aceitar=True,
                 )
+            # Cliente seguiu com dados do pedido: aproveitar e não insistir
+            # na oferta (recusa implícita), sem perder o que foi informado.
+            runtime, dados = self._aplicar_extraidos(runtime, texto)
+            if _tem_dado_util(dados):
+                return self._runtime.responder_oferta(
+                    runtime_anterior=runtime, aceitar=False,
+                )
             return ResultadoRuntimeAssistente(
                 contexto=runtime.contexto,
                 resultado=replace(
@@ -868,30 +1028,59 @@ class RuntimeCanalWhatsAppV1:
             )
 
         if estado is EstadoAtendimento.AGUARDANDO_DADOS_CLIENTE:
-            if not _afirmativo(texto):
-                return ResultadoRuntimeAssistente(
-                    contexto=runtime.contexto,
-                    resultado=replace(
-                        runtime.resultado,
-                        mensagem=(
-                            "Para continuar, preciso registrar o contato mínimo no CRM "
-                            "desta unidade. Responda sim para continuar ou peça um atendente."
-                        ),
-                    ),
+            runtime, dados = self._aplicar_extraidos(runtime, texto)
+            if _afirmativo(texto):
+                return self._runtime.registrar_cliente_minimo(
+                    runtime_anterior=runtime,
+                    identificador_cliente=recipient,
                 )
-            return self._runtime.registrar_cliente_minimo(
-                runtime_anterior=runtime,
-                identificador_cliente=recipient,
+            carrinho = runtime.resultado.carrinho
+            anotado = ""
+            if carrinho is not None and (
+                carrinho.modalidade is ModalidadePedidoAtendimento.ENTREGA
+                or carrinho.endereco_solicitado
+            ):
+                anotado = "Anotei os dados que você passou. "
+            return ResultadoRuntimeAssistente(
+                contexto=runtime.contexto,
+                resultado=replace(
+                    runtime.resultado,
+                    mensagem=(
+                        anotado
+                        + "Para concluir, posso registrar seu contato "
+                        "nesta loja? Responda sim para continuar ou peça "
+                        "um atendente."
+                    ),
+                ),
             )
 
         if estado is EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA:
+            runtime, dados = self._aplicar_extraidos(runtime, texto)
             modalidade = _modalidade(texto)
+            numero = _numero_escolha(texto)
+            if modalidade is None and numero in {1, 2}:
+                modalidade = (
+                    ModalidadePedidoAtendimento.RETIRADA
+                    if numero == 1
+                    else ModalidadePedidoAtendimento.ENTREGA
+                )
+            carrinho = runtime.resultado.carrinho
+            if modalidade is None and carrinho is not None:
+                modalidade = (
+                    carrinho.modalidade
+                    if carrinho.modalidade
+                    is not ModalidadePedidoAtendimento.INDEFINIDA
+                    else None
+                )
             if modalidade is None:
                 return ResultadoRuntimeAssistente(
                     contexto=runtime.contexto,
                     resultado=replace(
                         runtime.resultado,
-                        mensagem="Você prefere retirada ou entrega?",
+                        mensagem=(
+                            "Você prefere:\n1. Retirada\n2. Entrega\n"
+                            "Responda com o número ou o nome da opção."
+                        ),
                     ),
                 )
             return self._runtime.definir_modalidade(
@@ -905,36 +1094,63 @@ class RuntimeCanalWhatsAppV1:
                 return self._runtime.usar_ultimo_endereco_salvo(
                     runtime_anterior=runtime
                 )
-            cep = _cep(texto)
+            runtime, dados = self._aplicar_extraidos(runtime, texto)
+            carrinho = runtime.resultado.carrinho
+            cep = _cep(texto) or (
+                _cep(carrinho.endereco_solicitado)
+                if carrinho is not None and carrinho.endereco_solicitado
+                else None
+            )
             if cep is None:
+                if carrinho is not None and carrinho.endereco_solicitado:
+                    mensagem = (
+                        f"Anotei o endereço: {carrinho.endereco_solicitado}. "
+                        "Só falta o CEP para eu calcular a taxa de "
+                        "entrega. Qual é o CEP?"
+                    )
+                else:
+                    mensagem = (
+                        "Para entrega, me passa o endereço completo com "
+                        "CEP (rua, número, bairro e CEP) para eu calcular "
+                        "a taxa."
+                    )
                 return ResultadoRuntimeAssistente(
                     contexto=runtime.contexto,
-                    resultado=replace(
-                        runtime.resultado,
-                        mensagem=(
-                            "Envie o endereço completo com um único CEP para eu validar "
-                            "área, taxa, rota e ETA nas fontes oficiais."
-                        ),
-                    ),
+                    resultado=replace(runtime.resultado, mensagem=mensagem),
                 )
+            endereco_texto = (
+                dados["endereco_texto"]
+                or (carrinho.endereco_solicitado if carrinho else None)
+                or texto
+            )
+            if cep not in re.sub(r"\D", "", str(endereco_texto)):
+                endereco_texto = f"{endereco_texto} CEP {cep}"
             return self._runtime.cotar_entrega(
                 runtime_anterior=runtime,
-                endereco_texto=texto,
+                endereco_texto=str(endereco_texto),
                 cep=cep,
             )
 
         if estado is EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO:
             metodo = _metodo_pagamento(texto)
+            numero = _numero_escolha(texto)
+            if metodo is None and numero is not None and 1 <= numero <= len(
+                OPCOES_PAGAMENTO
+            ):
+                metodo = OPCOES_PAGAMENTO[numero - 1]
             if metodo is None:
-                return ResultadoRuntimeAssistente(
-                    contexto=runtime.contexto,
-                    resultado=replace(
-                        runtime.resultado,
-                        mensagem=(
-                            "Informe uma única forma de pagamento: Pix, dinheiro, "
-                            "cartão de crédito, cartão de débito ou pagamento na entrega."
-                        ),
-                    ),
+                if _tentativas(runtime, "tentativas_pagamento") >= 1:
+                    return self._handoff_resultado(
+                        runtime=runtime,
+                        motivo="forma_pagamento_nao_resolvida",
+                    )
+                return _com_tentativa(
+                    runtime,
+                    "tentativas_pagamento",
+                    "Não entendi a forma de pagamento. Escolha uma opção:\n"
+                    "1. Pix\n2. cartão de crédito\n3. cartão de débito\n"
+                    "4. dinheiro\n5. pagamento na entrega\n"
+                    "Responda com o número ou o nome.",
                 )
             return self._runtime.definir_pagamento(
                 runtime_anterior=runtime,
@@ -949,14 +1165,21 @@ class RuntimeCanalWhatsAppV1:
                     runtime=runtime,
                     motivo="estado_confirmacao_inconsistente",
                 )
+            metodo_novo = _metodo_pagamento(texto)
+            if metodo_novo is not None and metodo_novo is not carrinho.pagamento.metodo:
+                return self._runtime.definir_pagamento(
+                    runtime_anterior=runtime,
+                    metodo=metodo_novo,
+                    valor_para_troco=_troco_para(texto),
+                )
             if not _afirmativo(texto):
                 return ResultadoRuntimeAssistente(
                     contexto=runtime.contexto,
                     resultado=replace(
                         runtime.resultado,
                         mensagem=(
-                            "Nada foi confirmado. Para concluir, responda confirmo. "
-                            "Para alterar o pedido, peça um atendente ou envie um novo pedido completo."
+                            "Nada foi confirmado ainda. "
+                            + runtime.resultado.mensagem
                         ),
                     ),
                 )
@@ -1142,6 +1365,16 @@ class RuntimeCanalWhatsAppV1:
                     conversa_id=conversa_id,
                     session=db,
                 )
+                # Handoff parado há 2h+ reabre: próxima mensagem começa
+                # atendimento novo com a IA em vez de silêncio eterno.
+                if (
+                    previous.resultado.estado
+                    is EstadoAtendimento.HANDOFF_HUMANO
+                    and existente.atualizado_em is not None
+                    and datetime.now(timezone.utc) - existente.atualizado_em
+                    >= timedelta(hours=2)
+                ):
+                    previous = None
         finally:
             db.close()
 
@@ -1193,37 +1426,55 @@ class RuntimeCanalWhatsAppV1:
                     contexto_solicitante=contexto,
                 )
         elif mensagem.tipo == "audio":
-            if mensagem.media_id is None:
+            if (
+                previous is not None
+                and previous.resultado.estado
+                is EstadoAtendimento.HANDOFF_HUMANO
+            ):
+                runtime_atual = ResultadoRuntimeAssistente(
+                    contexto=previous.contexto,
+                    resultado=replace(previous.resultado, mensagem=""),
+                )
+            elif mensagem.media_id is None:
                 raise ValueError("mensagem_whatsapp_audio_sem_midia")
-            audio, mime_type = adapter.baixar_audio_whatsapp(
-                media_id=mensagem.media_id,
-                mime_type_declarado=mensagem.mime_type,
-            )
-            if previous is None:
-                runtime_atual = self._runtime.interpretar_audio(
-                    contexto_solicitante=contexto,
-                    conversa_id=conversa_id,
-                    mensagem_id=mensagem.mensagem_id,
-                    identificador_cliente=mensagem.remetente,
-                    audio=audio,
-                    mime_type=mime_type,
-                    nome_publico=nome_publico,
-                )
             else:
-                texto = self._runtime.transcrever_audio(
-                    contexto_solicitante=contexto,
-                    mensagem_id=mensagem.mensagem_id,
-                    audio=audio,
-                    mime_type=mime_type,
+                audio, mime_type = adapter.baixar_audio_whatsapp(
+                    media_id=mensagem.media_id,
+                    mime_type_declarado=mensagem.mime_type,
                 )
-                runtime_atual = self._avancar(
-                    runtime=previous,
-                    texto=texto,
-                    recipient=mensagem.remetente,
-                    mensagem_id=mensagem.mensagem_id,
-                    nome_publico=nome_publico,
-                    contexto_solicitante=contexto,
-                )
+                if previous is None:
+                    runtime_atual = self._runtime.interpretar_audio(
+                        contexto_solicitante=contexto,
+                        conversa_id=conversa_id,
+                        mensagem_id=mensagem.mensagem_id,
+                        identificador_cliente=mensagem.remetente,
+                        audio=audio,
+                        mime_type=mime_type,
+                        nome_publico=nome_publico,
+                    )
+                else:
+                    texto = self._runtime.transcrever_audio(
+                        contexto_solicitante=contexto,
+                        mensagem_id=mensagem.mensagem_id,
+                        audio=audio,
+                        mime_type=mime_type,
+                    )
+                    runtime_atual = self._avancar(
+                        runtime=previous,
+                        texto=texto,
+                        recipient=mensagem.remetente,
+                        mensagem_id=mensagem.mensagem_id,
+                        nome_publico=nome_publico,
+                        contexto_solicitante=contexto,
+                    )
+        elif (
+            previous is not None
+            and previous.resultado.estado is EstadoAtendimento.HANDOFF_HUMANO
+        ):
+            runtime_atual = ResultadoRuntimeAssistente(
+                contexto=previous.contexto,
+                resultado=replace(previous.resultado, mensagem=""),
+            )
         else:
             if previous is None:
                 previous = _runtime_inicial_sem_ia(
@@ -1313,6 +1564,18 @@ class RuntimeCanalWhatsAppV1:
         finally:
             db.close()
 
+        if not runtime_atual.resultado.mensagem.strip():
+            # Silêncio em handoff humano: mensagem registrada, sem outbound.
+            return ResultadoMensagemCanal(
+                mensagem_id=mensagem.mensagem_id,
+                duplicada=False,
+                outbound_id=None,
+                estado=runtime_atual.resultado.estado.value,
+                handoff=(
+                    runtime_atual.resultado.estado
+                    is EstadoAtendimento.HANDOFF_HUMANO
+                ),
+            )
         try:
             outbound_id = adapter.enviar_whatsapp(
                 destinatario=mensagem.remetente,

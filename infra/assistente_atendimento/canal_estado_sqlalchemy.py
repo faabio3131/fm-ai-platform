@@ -33,6 +33,7 @@ class EstadoCanalPersistido:
     ultimo_outbound_id: str | None
     ultimo_status_hash: str | None
     versao: int
+    atualizado_em: datetime | None = None
 
 
 class EncryptedSQLAlchemyChannelStateStore:
@@ -338,4 +339,5 @@ class EncryptedSQLAlchemyChannelStateStore:
                 str(row["ultimo_status_hash"]) if row["ultimo_status_hash"] else None
             ),
             versao=int(row["versao"]),
+            atualizado_em=row["atualizado_em"],
         )
