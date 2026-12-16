@@ -37,6 +37,7 @@ from core.seguranca.erros import (
 from core.seguranca.permissoes import Papel, Permissao
 from core.seguranca.segredos import SecretStore
 from http_api.auth import AuthSessionRuntime
+from infra.integracoes.fabrica_adapters import FabricaAdaptersExternos
 from infra.integracoes.gemini_healthcheck import executar_healthcheck_gemini
 from infra.integracoes.google_maps_healthcheck import executar_healthcheck_google_maps
 from infra.integracoes.mercado_pago_healthcheck import executar_healthcheck_mercado_pago
@@ -145,6 +146,12 @@ class HealthcheckOut(BaseModel):
     evidencia_ref: str | None = None
     detalhes: dict[str, Any] | None = None
     erro: str | None = None
+
+
+class EvolutionConexaoOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    estado: str  # conectado | pendente | desconectado
+    qr_code: str | None = None
 
 
 class HomologarIn(BaseModel):
@@ -422,6 +429,29 @@ def _executar_healthcheck_por_provedor(
     )
 
 
+_EVOLUTION_CONFIG_ID = "mensageria.whatsapp--evolution"
+
+
+def _criar_adapter_evolution(session: Session, vault, contexto: ContextoExecucao, config_id: str):
+    """Ponto único (patchável em testes) de composição do adapter Evolution."""
+    return FabricaAdaptersExternos(session=session, secret_store=vault).evolution(
+        contexto=contexto,
+        configuracao_id=config_id,
+        exigir_homologacao=False,
+    )
+
+
+def _evolution_configurada(service, contexto: ContextoExecucao, config_id: str):
+    if config_id != _EVOLUTION_CONFIG_ID:
+        raise ErroConfiguracaoServico("evolution_configuracao_invalida")
+    configuracao = service.obter(contexto=contexto, configuracao_id=config_id)
+    if (configuracao.servico, configuracao.provedor) != ("mensageria.whatsapp", "evolution"):
+        raise ErroConfiguracaoServico("evolution_configuracao_invalida")
+    if not configuracao.habilitada:
+        raise ErroConfiguracaoServico("evolution_desabilitada")
+    return configuracao
+
+
 def build_admin_integracoes_router(
     *,
     session_factory: Callable[[], Session],
@@ -626,5 +656,62 @@ def build_admin_integracoes_router(
                 )
         except Exception as exc:  # noqa: BLE001 - boundary fail-closed
             return _tratar_erro_integracoes(exc)
+
+
+    @router.post("/{config_id}/evolution/qr", response_model=None)
+    def evolution_qr(config_id: str, request: Request) -> EvolutionConexaoOut | JSONResponse:
+        try:
+            contexto = _resolver_identidade_integracoes(request, auth_runtime)
+            with session_factory() as session:
+                service, vault = _criar_servico_e_vault(session, master_key)
+                configuracao = _evolution_configurada(service, contexto, config_id)
+                adapter = _criar_adapter_evolution(session, vault, contexto, config_id)
+                try:
+                    estado = adapter.estado()
+                except ErroConfiguracaoServico:
+                    raise
+                except Exception as exc:  # cria somente quando a instância não existe
+                    if "inexistente" not in str(exc):
+                        raise
+                    adapter.criar_instancia()
+                    estado = "connecting"
+                adapter.configurar_webhook(str(configuracao.parametros["webhook_url"]))
+                if estado == "open":
+                    return EvolutionConexaoOut(estado="conectado")
+                return EvolutionConexaoOut(estado="pendente", qr_code=adapter.obter_qr_code())
+        except (CredenciaisInvalidas, PermissaoInsuficiente, PermissionError, ErroConfiguracaoServico) as exc:
+            return _tratar_erro_integracoes(exc)
+        except Exception:  # noqa: BLE001 - nunca expor chave, endpoint ou payload
+            return _erro(503, "evolution_indisponivel")
+
+    @router.post("/{config_id}/evolution/estado", response_model=None)
+    def evolution_estado(config_id: str, request: Request) -> EvolutionConexaoOut | JSONResponse:
+        try:
+            contexto = _resolver_identidade_integracoes(request, auth_runtime)
+            with session_factory() as session:
+                service, vault = _criar_servico_e_vault(session, master_key)
+                _evolution_configurada(service, contexto, config_id)
+                adapter = _criar_adapter_evolution(session, vault, contexto, config_id)
+                conectado = adapter.estado() == "open"
+                return EvolutionConexaoOut(estado="conectado" if conectado else "pendente")
+        except (CredenciaisInvalidas, PermissaoInsuficiente, PermissionError, ErroConfiguracaoServico) as exc:
+            return _tratar_erro_integracoes(exc)
+        except Exception:  # noqa: BLE001
+            return _erro(503, "evolution_indisponivel")
+
+    @router.post("/{config_id}/evolution/desconectar", response_model=None)
+    def evolution_desconectar(config_id: str, request: Request) -> EvolutionConexaoOut | JSONResponse:
+        try:
+            contexto = _resolver_identidade_integracoes(request, auth_runtime)
+            with session_factory() as session:
+                service, vault = _criar_servico_e_vault(session, master_key)
+                _evolution_configurada(service, contexto, config_id)
+                adapter = _criar_adapter_evolution(session, vault, contexto, config_id)
+                adapter.desconectar()
+                return EvolutionConexaoOut(estado="desconectado")
+        except (CredenciaisInvalidas, PermissaoInsuficiente, PermissionError, ErroConfiguracaoServico) as exc:
+            return _tratar_erro_integracoes(exc)
+        except Exception:  # noqa: BLE001
+            return _erro(503, "evolution_indisponivel")
 
     return router

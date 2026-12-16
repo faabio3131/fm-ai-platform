@@ -110,3 +110,26 @@ export async function homologarIntegracao(
     body: JSON.stringify({ evidencia_ref: evidenciaRef }),
   });
 }
+
+export interface EvolutionConexaoResponse {
+  estado: 'conectado' | 'pendente' | 'desconectado';
+  qr_code: string | null;
+}
+
+export async function gerarQrEvolution(configId: string): Promise<EvolutionConexaoResponse> {
+  return apiRequest<EvolutionConexaoResponse>(`/v1/admin/integracoes/${configId}/evolution/qr`, {
+    method: 'POST',
+  });
+}
+
+export async function verificarEstadoEvolution(configId: string): Promise<EvolutionConexaoResponse> {
+  return apiRequest<EvolutionConexaoResponse>(`/v1/admin/integracoes/${configId}/evolution/estado`, {
+    method: 'POST',
+  });
+}
+
+export async function desconectarEvolution(configId: string): Promise<EvolutionConexaoResponse> {
+  return apiRequest<EvolutionConexaoResponse>(`/v1/admin/integracoes/${configId}/evolution/desconectar`, {
+    method: 'POST',
+  });
+}
