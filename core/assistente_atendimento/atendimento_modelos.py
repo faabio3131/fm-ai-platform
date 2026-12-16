@@ -17,6 +17,7 @@ class ModalidadePedidoAtendimento(StrEnum):
 
 
 class EstadoAtendimento(StrEnum):
+    AGUARDANDO_ESCLARECIMENTO_PRODUTO = "aguardando_esclarecimento_produto"
     AGUARDANDO_DADOS_CLIENTE = "aguardando_dados_cliente"
     AGUARDANDO_RESPOSTA_OFERTA = "aguardando_resposta_oferta"
     AGUARDANDO_MODALIDADE_ENTREGA = "aguardando_modalidade_entrega"

@@ -38,6 +38,57 @@ def _normalizar_nome(valor: str) -> str:
     return " ".join(valor.casefold().strip().split())
 
 
+# Conectivos ignorados ao comparar o pedido com o cardápio: "pizza de
+# mussarela" e "Pizza Mussarela" têm os mesmos tokens significativos.
+_CONECTIVOS = frozenset({"de", "da", "do", "das", "dos", "com", "e", "a", "o"})
+
+
+def _tokens_produto(valor: str) -> frozenset[str]:
+    texto = "".join(
+        ch
+        for ch in unicodedata.normalize("NFKD", valor.casefold())
+        if not unicodedata.combining(ch)
+    )
+    tokens = "".join(ch if ch.isalnum() else " " for ch in texto).split()
+    return frozenset(t for t in tokens if t not in _CONECTIVOS)
+
+
+def _resolver_produto(
+    solicitado: str,
+    catalogo_unidade: tuple[ProdutoCatalogoAtendimento, ...],
+) -> tuple[ProdutoCatalogoAtendimento | None, tuple[ProdutoCatalogoAtendimento, ...]]:
+    """Resolve o item pedido sem inventar: exato, variação natural ou candidatos.
+
+    Retorna (produto, ()) quando há exatamente 1 candidato claro;
+    (None, candidatos) quando é ambíguo (vários) ou inexistente (nenhum).
+    """
+    nome = _normalizar_nome(solicitado)
+    exatos = [p for p in catalogo_unidade if _normalizar_nome(p.nome) == nome]
+    if len(exatos) == 1:
+        return exatos[0], ()
+    if len(exatos) > 1:
+        return None, tuple(exatos)
+    tokens = _tokens_produto(solicitado)
+    if not tokens:
+        return None, ()
+    candidatos = tuple(
+        p
+        for p in catalogo_unidade
+        if tokens <= _tokens_produto(p.nome) or _tokens_produto(p.nome) <= tokens
+    )
+    if len(candidatos) == 1:
+        return candidatos[0], ()
+    return None, candidatos
+
+
+def _lista_opcoes(produtos: tuple[ProdutoCatalogoAtendimento, ...]) -> str:
+    exibidos = produtos[:10]
+    linhas = [f"- {p.nome} | R$ {p.preco:.2f}" for p in exibidos]
+    if len(produtos) > len(exibidos):
+        linhas.append("- ... e outras opções do cardápio")
+    return "\n".join(linhas)
+
+
 def _classe_produto(nome: str) -> str | None:
     """Classificação conservadora; nunca inventa itens fora do catálogo."""
     texto = "".join(
@@ -272,6 +323,57 @@ class ServicoAssistenteAtendimento:
             auditoria=(("handoff", motivo),),
         )
 
+    def _esclarecer_produto(
+        self,
+        *,
+        intencao: IntencaoAtendimento,
+        solicitado: str,
+        candidatos: tuple[ProdutoCatalogoAtendimento, ...],
+        catalogo_unidade: tuple[ProdutoCatalogoAtendimento, ...],
+        itens_resolvidos: tuple[ItemCarrinhoAtendimento, ...],
+    ) -> ResultadoAtendimento:
+        """Pedido genérico/ambíguo ou fora do cardápio: lista opções reais.
+
+        Nunca fecha pedido com item presumido. O contexto já resolvido
+        (itens/modalidade/endereço) vai na auditoria para a próxima
+        mensagem ser reinterpretada com ele.
+        """
+        if candidatos:
+            mensagem = (
+                f"Temos estas opções de {solicitado.strip()} no cardápio:\n"
+                f"{_lista_opcoes(candidatos)}\n"
+                "Qual delas você quer?"
+            )
+            tipo = "produto_ambiguo"
+        else:
+            mensagem = (
+                "Não encontrei esse item no nosso cardápio. "
+                "Estas são algumas opções disponíveis:\n"
+                f"{_lista_opcoes(catalogo_unidade)}\n"
+                "Qual delas você quer?"
+            )
+            tipo = "produto_nao_encontrado"
+        pendente = "; ".join(
+            f"{item.quantidade}x {item.nome_produto}" for item in itens_resolvidos
+        )
+        if intencao.modalidade is not ModalidadePedidoAtendimento.INDEFINIDA:
+            pendente = f"{pendente}; modalidade {intencao.modalidade.value}".strip("; ")
+        if intencao.endereco_texto:
+            pendente = f"{pendente}; endereço {intencao.endereco_texto}".strip("; ")
+        auditoria = (
+            ("schema", "valido"),
+            ("esclarecimento", tipo),
+            ("itens_solicitados", str(len(intencao.itens))),
+            ("itens_resolvidos", str(len(itens_resolvidos))),
+        )
+        if pendente:
+            auditoria = (*auditoria, ("pedido_pendente", pendente))
+        return ResultadoAtendimento(
+            estado=EstadoAtendimento.AGUARDANDO_ESCLARECIMENTO_PRODUTO,
+            mensagem=mensagem,
+            auditoria=auditoria,
+        )
+
     def interpretar(
         self,
         *,
@@ -292,30 +394,54 @@ class ServicoAssistenteAtendimento:
             return self._handoff(contexto=contexto, motivo=exc.codigo)
 
         catalogo = tuple(catalogo)
-        por_nome: dict[str, list[ProdutoCatalogoAtendimento]] = {}
-        for produto in catalogo:
-            if (
-                not produto.ativo
-                or produto.tenant_id != contexto.tenant_id
-                or produto.unidade_id != contexto.unidade_id
-            ):
-                continue
-            por_nome.setdefault(_normalizar_nome(produto.nome), []).append(produto)
+        catalogo_unidade = tuple(
+            produto
+            for produto in catalogo
+            if produto.ativo
+            and produto.tenant_id == contexto.tenant_id
+            and produto.unidade_id == contexto.unidade_id
+        )
+        if not catalogo_unidade:
+            # Sem cardápio da unidade não há o que oferecer: fail-closed.
+            return self._handoff(
+                contexto=contexto,
+                motivo="produto_nao_resolvido_exatamente",
+                snapshot_seguro={
+                    "modalidade": intencao.modalidade.value,
+                    "itens_solicitados": len(intencao.itens),
+                    "itens_resolvidos": 0,
+                },
+            )
+
+        if not intencao.itens:
+            # Saudação/sem item: acolhe e apresenta o cardápio real.
+            return ResultadoAtendimento(
+                estado=EstadoAtendimento.AGUARDANDO_ESCLARECIMENTO_PRODUTO,
+                mensagem=(
+                    "Olá! Que bom falar com você. "
+                    "Estas são algumas opções do nosso cardápio:\n"
+                    f"{_lista_opcoes(catalogo_unidade)}\n"
+                    "O que você gostaria de pedir?"
+                ),
+                auditoria=(
+                    ("schema", "valido"),
+                    ("esclarecimento", "sem_item"),
+                ),
+            )
 
         itens: list[ItemCarrinhoAtendimento] = []
         for solicitado in intencao.itens:
-            candidatos = por_nome.get(_normalizar_nome(solicitado.nome_produto), [])
-            if len(candidatos) != 1:
-                return self._handoff(
-                    contexto=contexto,
-                    motivo="produto_nao_resolvido_exatamente",
-                    snapshot_seguro={
-                        "modalidade": intencao.modalidade.value,
-                        "itens_solicitados": len(intencao.itens),
-                        "itens_resolvidos": len(itens),
-                    },
+            produto, candidatos = _resolver_produto(
+                solicitado.nome_produto, catalogo_unidade
+            )
+            if produto is None:
+                return self._esclarecer_produto(
+                    intencao=intencao,
+                    solicitado=solicitado.nome_produto,
+                    candidatos=candidatos,
+                    catalogo_unidade=catalogo_unidade,
+                    itens_resolvidos=tuple(itens),
                 )
-            produto = candidatos[0]
             itens.append(
                 ItemCarrinhoAtendimento(
                     produto_id=produto.produto_id,

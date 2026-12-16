@@ -69,7 +69,9 @@ def parse_intencao_atendimento(raw: str) -> IntencaoAtendimento:
     except ValueError as exc:
         raise ErroAssistenteAtendimento("modalidade_atendimento_invalida") from exc
 
-    if not isinstance(itens_raw, list) or not itens_raw:
+    # Lista vazia é intenção válida (saudação/sem item): o serviço responde
+    # acolhendo e apresentando o cardápio, sem handoff.
+    if not isinstance(itens_raw, list):
         raise ErroAssistenteAtendimento("carrinho_vazio")
 
     itens: list[ItemIntencaoAtendimento] = []

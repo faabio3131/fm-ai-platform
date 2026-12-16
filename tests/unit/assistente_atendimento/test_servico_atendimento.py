@@ -460,16 +460,18 @@ def test_handoff_carrega_contexto_minimizado_sem_pii():
         catalogo=catalogo(),
     )
 
-    assert resultado.estado is EstadoAtendimento.HANDOFF_HUMANO
+    # Item fora do cardápio esclarece com opções reais, sem handoff imediato
+    # e sem vazar PII na auditoria (regressão Bom Rango, 15/12/2026).
+    assert resultado.estado is EstadoAtendimento.AGUARDANDO_ESCLARECIMENTO_PRODUTO
+    assert "X-Bacon" in resultado.mensagem
     assert checkout.chamadas == []
-    assert len(handoff.chamadas) == 1
-    metadata = handoff.chamadas[0][3]
-    assert metadata["cliente_ref"] == "cliente-1"
-    assert metadata["cliente_tipo"] == "conhecido"
-    assert metadata["itens_solicitados"] == 1
-    assert metadata["itens_resolvidos"] == 0
-    assert "telefone" not in metadata
-    assert "endereco" not in metadata
+    assert handoff.chamadas == []
+    auditoria = dict(resultado.auditoria)
+    assert auditoria["esclarecimento"] == "produto_nao_encontrado"
+    assert auditoria["itens_solicitados"] == "1"
+    assert auditoria["itens_resolvidos"] == "0"
+    assert "telefone" not in auditoria
+    assert "endereco" not in auditoria
 
 
 def test_schema_invalido_falha_fechado_sem_checkout():
