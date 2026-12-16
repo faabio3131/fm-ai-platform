@@ -494,3 +494,167 @@ def test_correcao_a_para_b_sim_citando_mensagem_antiga_nao_confirma_b():
     assert "endereço anterior" in atual.resultado.mensagem
     assert "Rua dos Ipês Fictícia, 124" in atual.resultado.mensagem
     assert atual.resultado.carrinho.endereco_confirmado is False
+
+
+@pytest.mark.parametrize("tipo", ["text", "audio"])
+@pytest.mark.parametrize("citada", ["atual", "antiga"])
+def test_evolution_citacao_proposta_atual_e_antiga_texto_e_audio(
+    monkeypatch, tipo, citada
+):
+    """Adaptador Evolution real (HTTP fake): ids evo: nos dois lados."""
+    import base64
+    import json
+
+    from cryptography.fernet import Fernet
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from core.integracoes.evolution import (
+        ConfiguracaoEvolution,
+        EvolutionAdapter,
+        nome_instancia_evolution,
+    )
+    from core.integracoes.provedores import RespostaProvedor
+    from migrations.runner import run_migrations
+
+    monkeypatch.setenv(
+        "FM_AI_SECRET_MASTER_KEY", Fernet.generate_key().decode("ascii")
+    )
+    engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
+    run_migrations(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+
+    instancia = nome_instancia_evolution(TENANT, UNIDADE)
+    saidas = iter(["saida-inicial", "proposta-a", "proposta-b", "saida-final"])
+
+    class HTTPFake:
+        def request(self, **kwargs):
+            url = kwargs["url"]
+            if "connectionState" in url:
+                return RespostaProvedor(
+                    status_code=200,
+                    payload={
+                        "instance": {
+                            "instanceName": instancia,
+                            "state": "open",
+                        }
+                    },
+                )
+            if "sendText" in url:
+                return RespostaProvedor(
+                    status_code=200,
+                    payload={"key": {"id": next(saidas)}},
+                )
+            if "getBase64FromMediaMessage" in url:
+                return RespostaProvedor(
+                    status_code=200,
+                    payload={
+                        "base64": base64.b64encode(b"audio-ficticio").decode(),
+                        "mimetype": "audio/ogg",
+                    },
+                )
+            raise AssertionError(url)
+
+    adapter = EvolutionAdapter(
+        configuracao=ConfiguracaoEvolution(
+            base_url="https://evolution.internal.example",
+            api_key="chave-ficticia",
+            webhook_token="w" * 32,
+            instance_name=instancia,
+        ),
+        http=HTTPFake(),
+    )
+
+    imovel_a = _sugestao()
+    imovel_b = _sugestao(
+        numero="124",
+        logradouro="Rua dos Ipês Fictícia",
+        place_id="place-ficticio-b",
+    )
+
+    class RuntimeEvolutionFake(RuntimeFake):
+        def interpretar_texto(self, **_kwargs):
+            base = _runtime()
+            return replace(
+                base,
+                contexto=replace(
+                    base.contexto,
+                    cliente=ClienteAtendimento(
+                        tipo=TipoClienteAtendimento.NOVO, cliente_ref=None
+                    ),
+                ),
+            )
+
+        def transcrever_audio(self, **_kwargs):
+            return "sim"
+
+    fake = RuntimeEvolutionFake(sugestoes=[imovel_a, imovel_b])
+    canal = RuntimeCanalWhatsAppV1(factory, runtime=fake, handoff=HandoffFake())
+
+    def entrada(msg_id, message):
+        body = json.dumps(
+            {
+                "instance": instancia,
+                "event": "messages.upsert",
+                "data": {
+                    "key": {
+                        "id": msg_id,
+                        "remoteJid": "5511999999999@s.whatsapp.net",
+                        "fromMe": False,
+                    },
+                    "message": message,
+                    "messageTimestamp": 1,
+                },
+            }
+        ).encode()
+        return adapter.extrair_mensagens_whatsapp(
+            payload_bruto=body, assinatura="w" * 32
+        )[0]
+
+    def processar(msg_id, message):
+        return canal.processar_mensagem(
+            tenant_id=TENANT,
+            unidade_id=UNIDADE,
+            mensagem=entrada(msg_id, message),
+            adapter=adapter,
+        )
+
+    processar("in-1", {"conversation": "quero uma pizza"})
+    proposta_a = processar("in-2", {"conversation": "99999-000 número 123"})
+    assert proposta_a.outbound_id == "evo:proposta-a"
+    proposta_b = processar("in-3", {"conversation": "na verdade é 124"})
+    assert proposta_b.outbound_id == "evo:proposta-b"
+    assert fake.cotacoes == []
+
+    if citada == "atual":
+        stanza, rotulo = "proposta-b", imovel_b.rotulo_confirmacao
+    else:
+        stanza, rotulo = "proposta-a", imovel_a.rotulo_confirmacao
+    citacao = {
+        "stanzaId": stanza,
+        "quotedMessage": {"conversation": f"Encontrei: {rotulo}"},
+    }
+    if tipo == "text":
+        message = {
+            "extendedTextMessage": {"text": "sim", "contextInfo": citacao}
+        }
+    else:
+        message = {
+            "audioMessage": {
+                "mimetype": "audio/ogg; codecs=opus",
+                "contextInfo": citacao,
+            }
+        }
+    resultado = processar("in-4", message)
+
+    if citada == "atual":
+        assert len(fake.cotacoes) == 1
+        assert fake.cotacoes[0][2] == "place-ficticio-b"
+        assert resultado.estado == (
+            EstadoAtendimento.AGUARDANDO_FORMA_PAGAMENTO.value
+        )
+    else:
+        assert fake.cotacoes == []
+        assert resultado.estado == (
+            EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA.value
+        )

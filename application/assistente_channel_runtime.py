@@ -2206,10 +2206,15 @@ class RuntimeCanalWhatsAppV1:
                     ),
                 )
             if _confirma_endereco(texto) or _numero_escolha(texto) == 1:
+                def _id_canonico(valor: str | None) -> str:
+                    limpo = (valor or "").strip()
+                    return limpo.removeprefix("evo:")
+
                 citacao_antiga = bool(
                     (
                         mensagem_citada_id
-                        and mensagem_citada_id != sugestao.mensagem_proposta_id
+                        and _id_canonico(mensagem_citada_id)
+                        != _id_canonico(sugestao.mensagem_proposta_id)
                     )
                     or (
                         texto_citado
@@ -3266,6 +3271,8 @@ class RuntimeCanalWhatsAppV1:
                             mensagem_id=mensagem.mensagem_id,
                             nome_publico=nome_publico,
                             contexto_solicitante=contexto,
+                            mensagem_citada_id=mensagem.mensagem_citada_id,
+                            texto_citado=mensagem.texto_citado,
                         )
                 except Exception:  # noqa: BLE001 - áudio nunca cala
                     # Áudio incompreensível nunca cala nem vira handoff direto.
