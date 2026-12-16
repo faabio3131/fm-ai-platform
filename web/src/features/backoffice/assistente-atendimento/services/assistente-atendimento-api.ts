@@ -81,6 +81,9 @@ export async function forcarHandoff(
     body: JSON.stringify({ motivo }),
   });
 }
+export async function devolverAIA(conversaId: string): Promise<{status:string;estado:string}> {
+  return apiRequest(`/v1/admin/assistente-atendimento/conversas/${conversaId}/devolver-a-ia`, { method: 'POST' });
+}
 export interface ResultadoSimuladorAtendente {
   resposta: string;
   provedor: string;

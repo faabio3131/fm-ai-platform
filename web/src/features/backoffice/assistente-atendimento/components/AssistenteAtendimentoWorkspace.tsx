@@ -47,6 +47,7 @@ import {
   configurarIdentidade,
   ConversaDetalhe,
   ConversaResumo,
+  devolverAIA,
   forcarHandoff,
   IdentidadeAssistente,
   IdentidadeAssistentePutRequest,
@@ -284,6 +285,12 @@ function ConversaDetailDialog({ conversa }: ConversaDetailDialogProps) {
     };
   }, [conversa.conversa_id]);
 
+  const handleDevolver = async () => {
+    setHandoffLoading(true); setHandoffError('');
+    try { await devolverAIA(conversa.conversa_id); setIsOpen(false); }
+    catch (err: unknown) { setHandoffError(err instanceof Error ? err.message : 'Erro ao devolver à IA'); }
+    finally { setHandoffLoading(false); }
+  };
   const handleHandoff = async () => {
     if (!handoffMotivo.trim()) {
       setHandoffError('Informe o motivo do handoff');
@@ -387,6 +394,11 @@ function ConversaDetailDialog({ conversa }: ConversaDetailDialogProps) {
               Cancelar
             </Button>
           </div>
+          {detalhe.estado === 'handoff_humano' ? (
+            <Button onClick={handleDevolver} disabled={handoffLoading} className="w-full">
+              {handoffLoading ? 'Devolvendo...' : 'Devolver à IA'}
+            </Button>
+          ) : null}
         </div>
       </div>
     );

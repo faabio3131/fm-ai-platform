@@ -277,4 +277,17 @@ def build_admin_assistente_atendimento_router(
         except Exception as exc:  # noqa: BLE001 - boundary HTTP fail-closed
             return _erro_assistente(exc)
 
+    @router.post("/conversas/{conversa_id}/devolver-a-ia", response_model=None)
+    def devolver_a_ia(conversa_id: str, request: Request):
+        try:
+            contexto = _contexto_atendimento_operacional(
+                request, auth_runtime=auth_runtime,
+                origem="assistente_atendimento_http_v1.devolver_a_ia",
+                permissao=Permissao.ATENDIMENTO_GERENCIAR)
+            estado = app.devolver_a_ia(contexto=contexto, conversa_id=conversa_id)
+            return {"status": "devolvido_a_ia", "conversa_id": conversa_id,
+                    "estado": estado}
+        except Exception as exc:  # noqa: BLE001 - boundary HTTP
+            return _erro_assistente(exc)
+
     return router

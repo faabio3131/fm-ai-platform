@@ -131,6 +131,16 @@ def _resumo_pedido(carrinho: CarrinhoAtendimento) -> str:
     linhas.append(f"Subtotal: R$ {carrinho.subtotal:.2f}")
     if carrinho.entrega is not None:
         linhas.append(f"Taxa de entrega: R$ {carrinho.taxa_entrega:.2f}")
+        linhas.append(f"Entrega em: {carrinho.entrega.endereco_formatado}")
+        linhas.append(
+            "Prazo estimado: "
+            f"{carrinho.entrega.sla_minutos} a {carrinho.entrega.sla_maxutos} min"
+        )
+        linhas.append(f"Entrega em: {carrinho.entrega.endereco_formatado}")
+        linhas.append(
+            "Prazo estimado: "
+            f"{carrinho.entrega.sla_minutos} a {carrinho.entrega.sla_maxutos} min"
+        )
     linhas.append(f"Total: R$ {carrinho.total:.2f}")
     return "\n".join(linhas)
 
