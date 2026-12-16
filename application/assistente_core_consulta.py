@@ -30,6 +30,7 @@ from core.assistente_atendimento.contratos_core import (
 )
 from core.assistente_atendimento.flags import fase_c_core_enabled
 from infra.gerente_ia.modelos_orm import DisponibilidadeProdutoORM
+from infra.legacy_product_scope import listar_produtos_legados
 
 # Leitores deterministicos injetaveis (dominio autoritativo por tras).
 LeitorDisponibilidade = Callable[[SolicitacaoConsultaCore], tuple[DisponibilidadeItem, ...]]
@@ -37,13 +38,42 @@ VerificadorCota = Callable[[str, str, str], bool]  # tenant, unidade, capability
 RegistradorAuditoria = Callable[[AuditoriaConsultaCore], None]
 
 
+def _valor_linha(row, nome: str):
+    if hasattr(row, nome):
+        return getattr(row, nome)
+    mapping = getattr(row, "_mapping", None)
+    if mapping is not None and nome in mapping:
+        return mapping[nome]
+    raise KeyError(nome)
+
+
 def leitor_disponibilidade_sqlalchemy(
     session_factory: Callable[[], Session],
+    listar_catalogo: Callable[..., object] = listar_produtos_legados,
 ) -> LeitorDisponibilidade:
-    """Disponibilidade real: produto pausado na unidade nao e oferecido."""
+    """Disponibilidade real, na mesma ordem da atendente atual.
+
+    Primeiro o catalogo da unidade (tenant/unidade): produto inexistente
+    ou de outra unidade nunca volta disponivel. Depois as pausas, que
+    sao excecoes sobre o catalogo, nao o catalogo em si.
+    """
 
     def ler(solicitacao: SolicitacaoConsultaCore) -> tuple[DisponibilidadeItem, ...]:
         with session_factory() as session:
+            catalogo: set[str] = set()
+            for row in listar_catalogo(
+                session,
+                tenant_id=solicitacao.escopo.tenant_id,
+                unidade_id=solicitacao.escopo.unidade_id,
+            ):
+                nome = str(_valor_linha(row, "nome") or "").strip()
+                try:
+                    preco = float(_valor_linha(row, "preco_venda") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if not nome or preco < 0:
+                    continue
+                catalogo.add(str(_valor_linha(row, "id")))
             pausados = {
                 str(produto_id)
                 for produto_id in session.scalars(
@@ -59,7 +89,7 @@ def leitor_disponibilidade_sqlalchemy(
         return tuple(
             DisponibilidadeItem(
                 produto_id=produto_id,
-                disponivel=produto_id not in pausados,
+                disponivel=produto_id in catalogo and produto_id not in pausados,
             )
             for produto_id in solicitacao.produto_ids
         )
@@ -104,16 +134,23 @@ class PortaConsultaCore:
                 resultado=ResultadoConsulta.NEGADO_CONSENTIMENTO,
                 motivo_degradacao="consentimento_ausente_ou_revogado",
             )
-        if self._verificador_cota is not None and not self._verificador_cota(
-            solicitacao.escopo.tenant_id,
-            solicitacao.escopo.unidade_id,
-            solicitacao.capability,
-        ):
-            return RespostaConsultaCore(
-                consulta=solicitacao.consulta,
-                resultado=ResultadoConsulta.NEGADO_COTA,
-                motivo_degradacao="cota_esgotada",
-            )
+        if self._verificador_cota is not None:
+            try:
+                dentro_da_cota = self._verificador_cota(
+                    solicitacao.escopo.tenant_id,
+                    solicitacao.escopo.unidade_id,
+                    solicitacao.capability,
+                )
+            except Exception:  # noqa: BLE001 - degradacao e regra de contrato
+                # Verificador fora do ar nao derruba a conversa nem escapa
+                # da auditoria: degrada sem chamar o leitor.
+                return self._degradado(solicitacao, "falha_verificacao_cota")
+            if not dentro_da_cota:
+                return RespostaConsultaCore(
+                    consulta=solicitacao.consulta,
+                    resultado=ResultadoConsulta.NEGADO_COTA,
+                    motivo_degradacao="cota_esgotada",
+                )
         try:
             if solicitacao.consulta is ConsultaCore.DISPONIBILIDADE_PRODUTOS:
                 if self._leitor_disponibilidade is None:

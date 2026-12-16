@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
-from application.assistente_core_consulta import PortaConsultaCore
+from application.assistente_core_consulta import (
+    PortaConsultaCore,
+    leitor_disponibilidade_sqlalchemy,
+)
 from core.assistente_atendimento.contratos_core import (
     ConsentimentoCliente,
     ConsultaCore,
@@ -146,3 +151,64 @@ def test_resumo_com_pii_negado_e_faixa_invalida():
             preparo_minutos_min=50,
             preparo_minutos_max=30,
         )
+
+
+class _SessaoFake:
+    """Sessao minima: scalars().all() devolve os IDs pausados."""
+
+    def __init__(self, pausados):
+        self._pausados = pausados
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def scalars(self, _stmt):
+        return SimpleNamespace(all=lambda: list(self._pausados))
+
+
+def test_disponibilidade_nunca_inventa_produto_fora_do_catalogo():
+    # Catalogo da unidade: p1 vendavel, p-pausado pausado. Produto de
+    # outra unidade e inexistente nao estao no catalogo desta unidade.
+    catalogo = [
+        SimpleNamespace(id="p1", nome="Pizza Mussarela", preco_venda="49.90"),
+        SimpleNamespace(id="p-pausado", nome="Pizza Calabresa", preco_venda="54.90"),
+    ]
+    leitor = leitor_disponibilidade_sqlalchemy(
+        session_factory=lambda: _SessaoFake(["p-pausado"]),
+        listar_catalogo=lambda _s, **_kw: catalogo,
+    )
+    itens = leitor(
+        _solicitacao(
+            produto_ids=("p1", "p-pausado", "p-outra-unidade", "p-inexistente")
+        )
+    )
+    assert [(i.produto_id, i.disponivel) for i in itens] == [
+        ("p1", True),
+        ("p-pausado", False),
+        ("p-outra-unidade", False),
+        ("p-inexistente", False),
+    ]
+
+
+def test_falha_do_verificador_de_cota_degrada_com_auditoria():
+    chamadas_leitor = []
+    registros = []
+
+    def verificador_quebrado(*_a):
+        raise TimeoutError("cota fora do ar")
+
+    porta = PortaConsultaCore(
+        habilitada=lambda: True,
+        verificador_cota=verificador_quebrado,
+        leitor_disponibilidade=lambda s: chamadas_leitor.append(s) or (),
+        registrador_auditoria=registros.append,
+    )
+    resposta = porta.consultar(_solicitacao(produto_ids=("p1",)))
+    assert resposta.resultado is ResultadoConsulta.DEGRADADO
+    assert resposta.motivo_degradacao == "falha_verificacao_cota"
+    assert chamadas_leitor == []  # leitor nao e chamado
+    assert len(registros) == 1  # auditoria roda mesmo na falha
+    assert registros[0].resultado is ResultadoConsulta.DEGRADADO
