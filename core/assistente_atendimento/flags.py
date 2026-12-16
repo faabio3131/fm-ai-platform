@@ -16,3 +16,13 @@ def assistente_atendimento_v1_enabled() -> bool:
     compatibilidade = os.getenv("FM_AI_MICA_V1") == "1"
     modo_teste = os.getenv("FM_AI_TEST_MODE") == "1"
     return habilitada or (modo_teste and compatibilidade)
+
+
+def fase_c_core_enabled() -> bool:
+    """Fase C (atendente ligada ao Gerente Core): nasce desligada (FC7).
+
+    Liga por unidade piloto somente apos gate offline e prova controlada.
+    Com a flag desligada, o comportamento e identico ao anterior a Fase C.
+    """
+
+    return os.getenv("FM_AI_FASE_C_CORE_V1") == "1"
