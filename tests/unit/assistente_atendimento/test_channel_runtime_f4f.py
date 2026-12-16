@@ -321,7 +321,7 @@ def test_audio_followup_reutiliza_conversa_e_avanca_estado(monkeypatch) -> None:
     assert len(meta.envios) == 2
 
 
-def test_falha_incerta_no_outbound_para_em_handoff_sem_retry_automatico(
+def test_falha_no_outbound_mantem_estado_sem_handoff_silencio(
     monkeypatch,
 ) -> None:
     _engine, factory = _infra(monkeypatch)
@@ -342,8 +342,13 @@ def test_falha_incerta_no_outbound_para_em_handoff_sem_retry_automatico(
         adapter=meta,
     )
 
-    assert resultado.handoff is True
+    # Fase A (16/12/2026): falha de envio não derruba para
+    # handoff-silêncio; mantém o estado e reenvia na próxima mensagem.
+    assert resultado.handoff is False
     assert resultado.outbound_id is None
+    assert resultado.estado == (
+        EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA.value
+    )
     assert len(meta.envios) == 1
 
     with factory() as session:
@@ -355,11 +360,16 @@ def test_falha_incerta_no_outbound_para_em_handoff_sem_retry_automatico(
             recipient=TELEFONE,
         )
         assert estado is not None
-        assert estado.estado == EstadoAtendimento.HANDOFF_HUMANO.value
+        assert estado.estado == (
+            EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA.value
+        )
         assert estado.state is not None
         payload_resultado = estado.state["resultado"]
         assert isinstance(payload_resultado, dict)
-        assert payload_resultado["estado"] == EstadoAtendimento.HANDOFF_HUMANO.value
+        assert payload_resultado["estado"] == (
+            EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA.value
+        )
+        assert ["envio_pendente", "1"] in payload_resultado["auditoria"]
 
 
 def test_status_operacional_combina_pedido_pagamento_kds_e_entrega_reais(
@@ -644,4 +654,4 @@ def test_notificador_envia_apenas_quando_snapshot_operacional_muda(
         adapter=meta,
     ) == 1
     assert len(meta.envios) == 2
-    assert "Pagamento: pago." in meta.envios[-1]["texto"]
+    assert "Pagamento: pagamento confirmado." in meta.envios[-1]["texto"]
