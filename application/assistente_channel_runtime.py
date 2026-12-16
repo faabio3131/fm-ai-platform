@@ -674,6 +674,21 @@ def _cep(texto: str) -> str | None:
     return "".join(encontrados[0])
 
 
+def _tentativa_cep(texto: str) -> str | None:
+    """Sequência de dígitos que parece tentativa de CEP (7–11 dígitos).
+
+    CEP válido tem 8; 9 dígitos (transcrição real 16/12/2026:
+    "080553090") não casa em _cep e, sem explicação, a atendente
+    repetia "Só falta o CEP" em loop. Nunca truncar/adivinhar qual
+    dígito sobra — quem corrige é o cliente.
+    """
+    for sequencia in re.findall(r"(?<!\d)\d(?:[\s-]?\d)+(?!\d)", texto):
+        digitos = re.sub(r"\D", "", sequencia)
+        if 7 <= len(digitos) <= 11:
+            return digitos
+    return None
+
+
 def _mensagem_snapshot(snapshot: SnapshotOperacionalAssistente) -> str:
     rotulos = {
         "criado": "recebido pela loja",
@@ -1544,7 +1559,11 @@ class RuntimeCanalWhatsAppV1:
                 try:
                     return self._runtime.usar_ultimo_endereco_salvo(
                         runtime_anterior=runtime)
-                except (LookupError, ValueError):
+                except (
+                    ErroAssistenteAtendimento,
+                    LookupError,
+                    ValueError,
+                ):
                     return ResultadoRuntimeAssistente(
                         contexto=runtime.contexto,
                         resultado=replace(runtime.resultado, mensagem=(
@@ -1552,15 +1571,56 @@ class RuntimeCanalWhatsAppV1:
                             "endereço completo com CEP (rua, número, bairro e CEP).")))
             runtime, dados = self._aplicar_extraidos(runtime, texto)
             carrinho = runtime.resultado.carrinho
-            cep = _cep(texto) or (
+            # Endereço dito nesta mensagem é correção e sobrescreve o
+            # guardado: aplicar_dados_coletados só preenche vazio, então
+            # o endereço que falhou na validação sobrevivia no carrinho
+            # e o CEP isolado seguinte recotava a rua errada (Gorete,
+            # 16/12/2026: "Rua teste 123" + CEP novo em loop).
+            if dados["endereco_texto"] and carrinho is not None:
+                carrinho = replace(
+                    carrinho,
+                    endereco_solicitado=" ".join(
+                        str(dados["endereco_texto"]).split()
+                    ),
+                )
+                runtime = ResultadoRuntimeAssistente(
+                    contexto=runtime.contexto,
+                    resultado=replace(runtime.resultado, carrinho=carrinho),
+                )
+            cep = _cep(texto) or dict(runtime.resultado.auditoria).get(
+                "cep_anotado"
+            ) or (
                 _cep(carrinho.endereco_solicitado)
                 if carrinho is not None and carrinho.endereco_solicitado
                 else None
             )
             if cep is None:
-                if carrinho is not None and carrinho.endereco_solicitado:
+                tentativa = _tentativa_cep(texto)
+                if tentativa is not None and len(tentativa) == 8:
+                    # 8 dígitos com agrupamento fora do 00000-000
+                    # (ex.: "0805-5309"): é o CEP, sem adivinhar nada.
+                    cep = tentativa
+            if cep is None:
+                tentativa = _tentativa_cep(texto)
+                endereco_anotado = (
+                    carrinho.endereco_solicitado if carrinho else None
+                )
+                if tentativa is not None:
+                    # CEP tentado com tamanho errado: explicar em vez
+                    # de repetir a mesma pergunta (loop 16/12/2026).
+                    prefixo = (
+                        f"Anotei o endereço: {endereco_anotado}. "
+                        if endereco_anotado else ""
+                    )
                     mensagem = (
-                        f"Anotei o endereço: {carrinho.endereco_solicitado}. "
+                        f"{prefixo}Esse CEP veio com "
+                        f"{len(tentativa)} dígitos — o CEP tem 8 dígitos, "
+                        "no formato 00000-000. Confere e me manda só o "
+                        "CEP de novo para eu calcular a taxa de entrega?"
+                    )
+                elif endereco_anotado:
+                    mensagem = (
+                        f"Anotei o endereço: {endereco_anotado}. "
                         "Só falta o CEP para eu calcular a taxa de "
                         "entrega. Qual é o CEP?"
                     )
@@ -1570,16 +1630,34 @@ class RuntimeCanalWhatsAppV1:
                         "CEP (rua, número, bairro e CEP) para eu calcular "
                         "a taxa."
                     )
+                auditoria = runtime.resultado.auditoria
+                if tentativa is not None:
+                    auditoria = (*auditoria,
+                                 ("cep_invalido_digitos", str(len(tentativa))))
                 return ResultadoRuntimeAssistente(
                     contexto=runtime.contexto,
-                    resultado=replace(runtime.resultado, mensagem=mensagem),
+                    resultado=replace(runtime.resultado, mensagem=mensagem,
+                                      auditoria=auditoria),
                 )
             # P2: endereço guardado vence CEP isolado; sem endereço
             # nenhum, pede o endereço em vez de cotar só com o CEP.
             endereco_texto = dados["endereco_texto"] or (
                 carrinho.endereco_solicitado if carrinho else None
             )
+            if endereco_texto and len(
+                re.findall(r"[A-Za-zÀ-ÿ]{2,}", str(endereco_texto))
+            ) < 2:
+                # Guardado só com CEP (estado legado) não é endereço.
+                endereco_texto = None
             if not endereco_texto:
+                # CEP isolado fica anotado no estado: a próxima
+                # mensagem com rua/número/bairro cota sem reperguntar
+                # o CEP (antes ele era descartado e a pergunta voltava).
+                auditoria = tuple(
+                    (k, v)
+                    for k, v in runtime.resultado.auditoria
+                    if k != "cep_anotado"
+                ) + (("cep_anotado", cep),)
                 return ResultadoRuntimeAssistente(
                     contexto=runtime.contexto,
                     resultado=replace(
@@ -1589,19 +1667,54 @@ class RuntimeCanalWhatsAppV1:
                             "endereço completo (rua, número e bairro) "
                             "para eu calcular a taxa de entrega."
                         ),
+                        auditoria=auditoria,
                     ),
                 )
             if cep not in re.sub(r"\D", "", str(endereco_texto)):
                 endereco_texto = f"{endereco_texto} CEP {cep}"
+            # Persistir endereço completo + CEP antes de cotar: se a
+            # cotação exigir cadastro do cliente, o registro recota a
+            # partir do estado salvo sem reperguntar o CEP.
+            if carrinho is not None:
+                runtime = ResultadoRuntimeAssistente(
+                    contexto=runtime.contexto,
+                    resultado=replace(
+                        runtime.resultado,
+                        carrinho=replace(
+                            carrinho,
+                            endereco_solicitado=str(endereco_texto),
+                        ),
+                        auditoria=tuple(
+                            (k, v)
+                            for k, v in runtime.resultado.auditoria
+                            if k != "cep_anotado"
+                        ),
+                    ),
+                )
             try:
                 return self._runtime.cotar_entrega(
                     runtime_anterior=runtime,
                     endereco_texto=str(endereco_texto),
                     cep=cep,
                 )
-            except (ErroDelivery, LookupError, ValueError) as exc:
-                codigo = str(exc)
-                if codigo in {"fora_da_area_de_entrega", "fora_do_alcance_entrega"}:
+            except (
+                ErroDelivery,
+                ErroAssistenteAtendimento,
+                LookupError,
+                ValueError,
+            ) as exc:
+                codigo = getattr(exc, "codigo", None) or str(exc)
+                limpar_endereco = True
+                if codigo == "cliente_novo_exige_cadastro_antes_da_cotacao":
+                    # Endereço válido, falta cadastro: manter o
+                    # endereço anotado e pedir o registro do contato.
+                    mensagem = (
+                        "Anotei o endereço. Para concluir, posso "
+                        "registrar seu contato nesta loja? Responda sim "
+                        "para continuar ou peça um atendente.")
+                    estado_novo = EstadoAtendimento.AGUARDANDO_DADOS_CLIENTE
+                    limpar_endereco = False
+                elif codigo in {"fora_da_area_de_entrega", "fora_do_alcance_entrega"}:
                     mensagem = (
                         "Esse endereço fica fora da nossa área de entrega. "
                         "Você prefere:\n1. Retirada na loja\n"
@@ -1611,15 +1724,33 @@ class RuntimeCanalWhatsAppV1:
                 else:
                     mensagem = (
                         "Não consegui validar esse endereço agora. "
-                        "Confere rua, número, bairro e CEP e me manda de novo? "
-                        "Se preferir, responda retirada.")
+                        "Me manda o endereço completo numa mensagem só "
+                        "(rua, número, bairro e CEP) que eu tento de "
+                        "novo. Se preferir, responda retirada.")
                     estado_novo = EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
                 resultado_novo = runtime.resultado
-                if estado_novo is EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA and resultado_novo.carrinho is not None:
-                    resultado_novo = replace(resultado_novo, carrinho=replace(
-                        resultado_novo.carrinho,
-                        modalidade=ModalidadePedidoAtendimento.INDEFINIDA,
-                        entrega=None))
+                if resultado_novo.carrinho is not None:
+                    # Endereço que falhou não fica guardado: CEP isolado
+                    # seguinte anota o CEP e pede rua/número/bairro, em
+                    # vez de recotar a rua inválida ou reperguntar CEP.
+                    atualizacoes: dict[str, object] = {}
+                    if limpar_endereco:
+                        atualizacoes["endereco_solicitado"] = None
+                        atualizacoes["entrega"] = None
+                    if estado_novo is (
+                        EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA
+                    ):
+                        atualizacoes["modalidade"] = (
+                            ModalidadePedidoAtendimento.INDEFINIDA
+                        )
+                        atualizacoes["entrega"] = None
+                    if atualizacoes:
+                        resultado_novo = replace(
+                            resultado_novo,
+                            carrinho=replace(
+                                resultado_novo.carrinho, **atualizacoes
+                            ),
+                        )
                 return ResultadoRuntimeAssistente(
                     contexto=runtime.contexto,
                     resultado=replace(resultado_novo, estado=estado_novo,

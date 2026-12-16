@@ -37,6 +37,8 @@ from core.assistente_atendimento.entradas import (
     EntradaAtendimento,
     ModalidadeEntrada,
 )
+from core.assistente_atendimento.erros import ErroAssistenteAtendimento
+from core.delivery.erros import ErroDelivery
 from core.gerente_ia.erros import ErroGerenteIA
 from core.pagamentos.modelos import MetodoPagamento
 from core.seguranca.auditoria import EventoAuditoria
@@ -383,11 +385,81 @@ class RuntimeAssistenteAtendimentoV1:
         cep = _cep_no_texto(carrinho.endereco_solicitado)
         if cep is None:
             return runtime
-        return self.cotar_entrega(
-            runtime_anterior=runtime,
-            endereco_texto=carrinho.endereco_solicitado,
-            cep=cep,
-        )
+        try:
+            return self.cotar_entrega(
+                runtime_anterior=runtime,
+                endereco_texto=carrinho.endereco_solicitado,
+                cep=cep,
+            )
+        except (
+            ErroDelivery,
+            ErroAssistenteAtendimento,
+            LookupError,
+            ValueError,
+        ) as exc:
+            # Nunca silêncio: cotação do texto que falha na validação
+            # (ex.: endereço dito junto com a modalidade, ou recotação
+            # após cadastro) pede o endereço completo de novo e limpa
+            # o inválido, em vez de derrubar o webhook com exceção.
+            codigo = getattr(exc, "codigo", None) or str(exc)
+            if codigo == "cliente_novo_exige_cadastro_antes_da_cotacao":
+                return ResultadoRuntimeAssistente(
+                    contexto=runtime.contexto,
+                    resultado=replace(
+                        runtime.resultado,
+                        estado=EstadoAtendimento.AGUARDANDO_DADOS_CLIENTE,
+                        mensagem=(
+                            "Anotei o endereço. Para concluir, posso "
+                            "registrar seu contato nesta loja? Responda "
+                            "sim para continuar ou peça um atendente."
+                        ),
+                        auditoria=(
+                            *runtime.resultado.auditoria,
+                            ("cotacao_entrega", codigo),
+                        ),
+                    ),
+                )
+            if codigo in {
+                "fora_da_area_de_entrega",
+                "fora_do_alcance_entrega",
+            }:
+                mensagem = (
+                    "Esse endereço fica fora da nossa área de entrega. "
+                    "Você prefere:\n1. Retirada na loja\n"
+                    "2. Informar outro endereço\n"
+                    "Responda com o número ou o nome da opção."
+                )
+                estado = EstadoAtendimento.AGUARDANDO_MODALIDADE_ENTREGA
+                carrinho_limpo = replace(
+                    carrinho,
+                    modalidade=ModalidadePedidoAtendimento.INDEFINIDA,
+                    endereco_solicitado=None,
+                    entrega=None,
+                )
+            else:
+                mensagem = (
+                    "Não consegui validar esse endereço agora. "
+                    "Me manda o endereço completo numa mensagem só "
+                    "(rua, número, bairro e CEP) que eu tento de novo. "
+                    "Se preferir, responda retirada."
+                )
+                estado = EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
+                carrinho_limpo = replace(
+                    carrinho, endereco_solicitado=None, entrega=None
+                )
+            return ResultadoRuntimeAssistente(
+                contexto=runtime.contexto,
+                resultado=replace(
+                    runtime.resultado,
+                    estado=estado,
+                    mensagem=mensagem,
+                    carrinho=carrinho_limpo,
+                    auditoria=(
+                        *runtime.resultado.auditoria,
+                        ("cotacao_entrega", codigo or "erro"),
+                    ),
+                ),
+            )
 
     def _interpretar_entrada(
         self,
