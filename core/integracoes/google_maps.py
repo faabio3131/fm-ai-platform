@@ -177,7 +177,11 @@ class GoogleMapsAdapter:
                 resultado["logradouro"] = long_name
             if "street_number" in tipos:
                 resultado["numero"] = long_name
-            if "sublocality_level_1" in tipos or "neighborhood" in tipos:
+            if (
+                "sublocality_level_1" in tipos
+                or "sublocality" in tipos
+                or "neighborhood" in tipos
+            ):
                 resultado.setdefault("bairro", long_name)
             if "locality" in tipos or "administrative_area_level_2" in tipos:
                 resultado.setdefault("cidade", long_name)

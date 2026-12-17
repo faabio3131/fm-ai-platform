@@ -689,3 +689,11 @@ Nenhum cliente real, trial, assinatura, billing real, usuário de homologação,
 - Branch `fix/estado-endereco-loop` sobre `production@479f4a6` (PR #291).
 - Expiração de 2h para pedido em andamento (checkout/pagamento online/handoff fora), frase meta não vira rua/bairro, CEP válido limpa parcial e reconsulta Maps limpo, anti-loop com escalonamento humano na 3ª falha igual.
 - Só dados fictícios nos testes; critério `ROOFTOP` mantido. Pendência: gate/CI, merge/deploy autorizados e prova real controlada.
+
+## Atendente WhatsApp — log da consulta Maps visível (16/12/2026)
+
+- Branch `fix/log-maps-visivel` sobre `production@d7d8e09` (PR #292).
+- Causa do `docker logs` vazio: nenhuma configuração de logging na aplicação; logger raiz em WARNING suprimia o `logger.info` de `consulta_endereco_maps` (uvicorn só configura os loggers dele). `configurar_logging_aplicacao()` na factory da API garante handler stdout + nível INFO (`FM_AI_LOG_LEVEL`), idempotente.
+- Bairro aceita também o tipo genérico `sublocality` do Google (além de `sublocality_level_1`/`neighborhood`); sem isso candidato completo era rejeitado como incompleto.
+- Mensagem de handoff sem frase interna.
+- Critério `ROOFTOP` mantido, sem afrouxamento. Pendência: CI, merge/deploy autorizados e prova real controlada lendo o log.
