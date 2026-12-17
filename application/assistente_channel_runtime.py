@@ -1641,8 +1641,9 @@ class RuntimeCanalWhatsAppV1:
                 estado=EstadoAtendimento.HANDOFF_HUMANO,
                 mensagem=(
                     (f"{mensagem_contexto} " if mensagem_contexto is not None else "")
-                    + "Encaminhei este atendimento para uma pessoa da equipe. "
-                    "Não vou inventar uma resposta operacional."
+                    + "Encaminhei este atendimento para uma pessoa da "
+                    "equipe, que continua daqui sem você precisar repetir "
+                    "nada."
                 ),
                 carrinho=runtime.resultado.carrinho,
                 checkout=runtime.resultado.checkout,

@@ -50,6 +50,7 @@ from core.pagamentos.pagbank import ErroPagBank
 from core.pagamentos.picpay import ErroPicPay
 from core.runtime import build_engine, check_database_health, load_runtime_settings
 from core.runtime.config import RuntimeSettings
+from core.runtime.observabilidade import configurar_logging_aplicacao
 from core.seguranca.autenticacao import ServicoAutenticacao
 from core.seguranca.contexto import ContextoExecucao
 from core.seguranca.erros import (
@@ -176,6 +177,7 @@ def build_http_app(
     commercial_billing_adapter_registry: BillingProviderAdapterRegistryV1 | None = None,
     password_recovery_dispatcher: PasswordRecoveryDispatcher | None = None,
 ) -> FastAPI:
+    configurar_logging_aplicacao()
     settings = settings or load_runtime_settings()
     engine = engine or build_engine(settings)
     session_factory = session_factory or build_session_factory(
