@@ -683,3 +683,9 @@ Nenhum cliente real, trial, assinatura, billing real, usuário de homologação,
 - Log estruturado `consulta_endereco_maps` (JSON, sem PII): código classificado, variante da consulta (`cep_numero`/`endereco_texto`/`fallback_postal`), resultado do fallback postal, quantidade de candidatos e, por candidato, `location_type`, `partial_match`, `types`, presença de componentes e se CEP/número conferem; motivo do provedor sanitizado por allowlist. Sem CEP, número, rua, `place_id` ou coordenadas no log.
 - Critério de sugestão inalterado: único, exato, completo, sem `partial_match` e `ROOFTOP` — sem afrouxamento nesta PR.
 - Pendência: revisão/merge autorizados e prova real controlada; CI verde não é homologação.
+
+## Atendente WhatsApp — estado de endereço poluído/loop (16/12/2026)
+
+- Branch `fix/estado-endereco-loop` sobre `production@479f4a6` (PR #291).
+- Expiração de 2h para pedido em andamento (checkout/pagamento online/handoff fora), frase meta não vira rua/bairro, CEP válido limpa parcial e reconsulta Maps limpo, anti-loop com escalonamento humano na 3ª falha igual.
+- Só dados fictícios nos testes; critério `ROOFTOP` mantido. Pendência: gate/CI, merge/deploy autorizados e prova real controlada.

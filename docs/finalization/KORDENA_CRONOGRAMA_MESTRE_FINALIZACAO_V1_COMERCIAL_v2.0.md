@@ -614,3 +614,10 @@ Depois de o Kordena V1 estar comercialmente pronto e o NFCore estar finalizado/h
 - Na prova controlada pós-#290, CEP digitado com 7 dígitos foi ignorado em silêncio e valeu o CEP guardado de conversa anterior. Correção: tentativa de CEP malformada avisa o cliente e pede o CEP certo antes de consultar, tanto aguardando endereço quanto corrigindo a sugestão; CEP antigo é descartado, número/rua preservados. CEP válido divergente substitui o pendente.
 - Consulta ao Maps passa a registrar log estruturado sem PII (`consulta_endereco_maps`): código, variante, fallback postal, candidatos com `location_type`/`partial_match`/`types`/presença de componentes/confere CEP-número e motivo do provedor sanitizado. É a evidência para decidir, depois, qualquer mudança no critério — que nesta PR continua único/exato/completo/sem partial/`ROOFTOP`.
 - Gate offline e CI registrados na descrição da PR; prova real controlada segue pendente pós-merge/deploy autorizados.
+
+## Atendente WhatsApp — estado de endereço poluído/loop (16/12/2026)
+
+- Base: `production@479f4a6` (merge da PR #291); branch `fix/estado-endereco-loop`.
+- Prova controlada mostrou estado antigo retomado horas depois e frase do cliente ("não sei o nome da rua, puxa pelo CEP") aceita como rua, gerando loop pedindo bairro e CEP válido sem reconsulta limpa.
+- Correção: pedido em andamento parado há 2h+ expira e a próxima mensagem começa atendimento novo (checkout/pagamento online/handoff preservados nas regras próprias); frase meta sobre endereço nunca vira logradouro nem bairro; CEP válido limpa rua/bairro parciais guardados e reconsulta o Maps só com CEP+número; mesma consulta falhando 2x muda a pergunta e na 3ª escala para humano com contexto, sem loop.
+- Critério Maps inalterado (único/exato/completo/sem partial/`ROOFTOP`); sem cotação antes de confirmação explícita. Gate/CI na descrição da PR; prova real controlada segue pendente pós-deploy.
