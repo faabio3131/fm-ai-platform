@@ -901,8 +901,44 @@ def _numero_imovel(texto: str, *, cep: str | None = None) -> str | None:
     return None
 
 
+_FRASES_META_ENDERECO = (
+    "não sei",
+    "nao sei",
+    "puxa pelo cep",
+    "puxa o cep",
+    "pelo cep",
+    "enviar o cep",
+    "envio o cep",
+    "mandar o cep",
+    "mando o cep",
+    "nome da rua",
+    "qual é a rua",
+    "qual e a rua",
+    "qual é o bairro",
+    "qual e o bairro",
+)
+
+
+def _frase_meta_endereco(texto: str) -> bool:
+    """Frase sobre o endereço (não o endereço em si).
+
+    "Não sei o nome da rua, puxa pelo CEP" contém a palavra "rua",
+    mas não é logradouro: aceitar como rua poluía o estado e a
+    atendente passava a perguntar o bairro em loop (prova 16/12/2026).
+    """
+    normalizado = " ".join(texto.casefold().split())
+    return any(frase in normalizado for frase in _FRASES_META_ENDERECO)
+
+
 def _rua_informada(texto: str) -> str | None:
-    """Rua dita pelo cliente como correção/ajuda, sem CEP/número."""
+    """Rua dita pelo cliente como correção/ajuda, sem CEP/número.
+
+    Só aceita logradouro de verdade: tipo (rua/avenida/...) no início
+    do trecho (com prefixo curto opcional "é na"/"fica na"/"moro na")
+    seguido do nome. Frase do cliente mencionando "rua" não vira rua.
+    """
+    if _frase_meta_endereco(texto):
+        return None
     sem_cep = re.sub(r"(?<!\d)\d{5}[-\s]?\d{3}(?!\d)", " ", texto)
     sem_numero = re.sub(
         r"(?i)\b(?:n[uú]mero|nro|num|n[º°.]?)\s*(?:é|eh|[:#-])?\s*"
@@ -911,16 +947,53 @@ def _rua_informada(texto: str) -> str | None:
         sem_cep,
     )
     candidato = " ".join(sem_numero.strip(" ,;:-").split())
+    match = re.search(
+        r"(?i)(?:^|[,;]\s*|\b(?:na|no)\s+)(?:é\s+|eh\s+|fica\s+|moro\s+)?"
+        r"(?:na\s+|no\s+|a\s+|o\s+)?"
+        r"(rua|avenida|av\.|alameda|travessa|estrada|rodovia|"
+        r"praça|praca|largo|via)\b\s*(.+)$",
+        candidato,
+    )
+    if match is None:
+        return None
+    nome = match.group(2).strip(" ,;:-")
+    # Nome de logradouro: curto, sem verbos de frase nem pergunta.
     if (
-        re.search(
-            r"(?i)\b(rua|avenida|av\.|alameda|travessa|estrada|rodovia|"
-            r"praça|praca|largo|via)\b",
-            candidato,
+        len(nome) < 2
+        or len(nome.split()) > 8
+        or "?" in nome
+        or re.search(
+            r"(?i)\b(não|nao|sei|puxa|envia|enviar|manda|mandar|cep|"
+            r"quero|vou|preciso|qual)\b",
+            nome,
         )
-        and len(candidato) >= 5
     ):
-        return candidato
-    return None
+        return None
+    return f"{match.group(1)} {nome}".strip()
+
+
+def _estado_conversa_expirado(
+    estado: EstadoAtendimento,
+    atualizado_em: datetime | None,
+    agora: datetime,
+) -> bool:
+    """Estado de pedido em andamento parado há 2h+ não retoma.
+
+    Sem isso, uma saudação horas depois caía no meio da coleta de
+    endereço antiga (CEP/número/rua parciais) em vez de começar um
+    atendimento novo. Checkout registrado e pagamento online pendente
+    não expiram aqui (pedido/pagamento reais em curso); handoff tem
+    regra própria de reabertura preservando o carrinho.
+    """
+    if atualizado_em is None or estado in {
+        EstadoAtendimento.CHECKOUT_REGISTRADO,
+        EstadoAtendimento.AGUARDANDO_PAGAMENTO_ONLINE,
+        EstadoAtendimento.HANDOFF_HUMANO,
+    }:
+        return False
+    if atualizado_em.tzinfo is None:
+        atualizado_em = atualizado_em.replace(tzinfo=timezone.utc)
+    return agora - atualizado_em >= timedelta(hours=2)
 
 
 def _tentativa_cep(texto: str) -> str | None:
@@ -1118,7 +1191,6 @@ _TERMOS_ENDERECO = (
 
 def _extrair_dados(texto: str) -> dict[str, object]:
     """Dados úteis informados em qualquer estado (não descartar)."""
-    normalizado = texto.casefold()
     modalidade = _modalidade(texto)
     endereco = None
     # P2 (16/12/2026): CEP isolado não é endereço — não pode substituir
@@ -1126,8 +1198,9 @@ def _extrair_dados(texto: str) -> dict[str, object]:
     # termo de endereço (rua/avenida/...) ou conteúdo além do CEP.
     sem_cep = re.sub(r"(?<!\d)\d{5}[-\s]?\d{3}(?!\d)", " ", texto)
     tem_conteudo = len(re.findall(r"[A-Za-zÀ-ÿ]{2,}", sem_cep)) >= 2
-    if any(termo in normalizado for termo in _TERMOS_ENDERECO) or (
-        _cep(texto) is not None and tem_conteudo
+    if not _frase_meta_endereco(texto) and (
+        _rua_informada(texto) is not None
+        or (_cep(texto) is not None and tem_conteudo)
     ):
         endereco = texto.strip()
         if modalidade is None:
@@ -1656,7 +1729,54 @@ class RuntimeCanalWhatsAppV1:
             ValueError,
         ) as exc:
             codigo = getattr(exc, "codigo", None) or str(exc)
-            if endereco_texto and _rua_informada(endereco_texto):
+            # Anti-loop: mesma consulta (CEP+número+variante) falhando
+            # repetida não repete a mesma pergunta. Na 2ª falha pede
+            # rua+bairro/conferir CEP; na 3ª escala para humano com o
+            # contexto preservado, em vez de loop infinito.
+            variante = (
+                " ".join(endereco_texto.casefold().split())
+                if endereco_texto
+                else "sem_rua"
+            )
+            chave_falha = f"{cep}|{numero.casefold()}|{variante}"
+            falhas = 1
+            anterior = dict(base.resultado.auditoria).get(
+                "consulta_endereco_falhas", ""
+            )
+            if anterior.rpartition(":")[0] == chave_falha:
+                try:
+                    falhas = int(anterior.rpartition(":")[2]) + 1
+                except ValueError:
+                    falhas = 1
+            auditoria_falha = tuple(
+                (k, v)
+                for k, v in base.resultado.auditoria
+                if k != "consulta_endereco_falhas"
+            ) + (
+                ("consulta_endereco", codigo or "erro"),
+                ("consulta_endereco_falhas", f"{chave_falha}:{falhas}"),
+            )
+            if falhas >= 3:
+                return self._handoff_resultado(
+                    runtime=ResultadoRuntimeAssistente(
+                        contexto=base.contexto,
+                        resultado=replace(
+                            base.resultado, auditoria=auditoria_falha
+                        ),
+                    ),
+                    motivo="endereco_nao_localizado_apos_tentativas",
+                    mensagem_contexto=(
+                        "Não consegui localizar esse endereço pelo CEP "
+                        "e número informados."
+                    ),
+                )
+            if falhas == 2:
+                mensagem = (
+                    "Ainda não localizei pelo CEP e número. Me passa a "
+                    "rua e o bairro numa mensagem só, ou confere se o "
+                    "CEP e o número estão certos."
+                )
+            elif endereco_texto and _rua_informada(endereco_texto):
                 mensagem = "Já tenho o CEP, o número e a rua. Qual é o bairro?"
             else:
                 mensagem = "Já tenho o CEP e o número. Qual é a rua?"
@@ -1665,10 +1785,7 @@ class RuntimeCanalWhatsAppV1:
                 resultado=replace(
                     base.resultado,
                     mensagem=mensagem,
-                    auditoria=(
-                        *base.resultado.auditoria,
-                        ("consulta_endereco", codigo or "erro"),
-                    ),
+                    auditoria=auditoria_falha,
                 ),
             )
         carrinho_base = base.resultado.carrinho
@@ -1700,10 +1817,12 @@ class RuntimeCanalWhatsAppV1:
                     endereco_sugerido=sugestao,
                     endereco_confirmado=False,
                 ),
-                auditoria=(
-                    *base.resultado.auditoria,
-                    ("consulta_endereco", "sugestao_unica"),
-                ),
+                auditoria=tuple(
+                    (k, v)
+                    for k, v in base.resultado.auditoria
+                    if k != "consulta_endereco_falhas"
+                )
+                + (("consulta_endereco", "sugestao_unica"),),
             ),
         )
 
@@ -2536,6 +2655,12 @@ class RuntimeCanalWhatsAppV1:
             rua_guardada = (
                 _rua_informada(endereco_guardado) if endereco_guardado else None
             )
+            if endereco_guardado and rua_guardada is None and (
+                _frase_meta_endereco(endereco_guardado)
+            ):
+                # Estado poluído de versão anterior: frase do cliente
+                # guardada como se fosse rua. Descarta o parcial.
+                endereco_guardado = None
 
             ceps_distintos = _ceps_distintos(texto)
             rua_texto = _rua_informada(texto)
@@ -2667,18 +2792,29 @@ class RuntimeCanalWhatsAppV1:
             endereco_texto = None
             if rua_texto:
                 endereco_texto = " ".join(texto.split())
+            elif cep_dito:
+                # CEP válido (novo ou reinformado) limpa o parcial
+                # guardado (rua/bairro de tentativa anterior, inclusive
+                # estado poluído) e reconsulta o Maps só com
+                # CEP+número, sem carregar texto antigo.
+                endereco_texto = None
             elif rua_guardada and cep and numero:
                 # Resposta ao "qual é o bairro?" após rua já informada.
+                # Frase meta ("puxa pelo cep") ou saudação não é bairro:
+                # reconsulta limpa só com CEP+número.
                 palavras = re.findall(r"[A-Za-zÀ-ÿ]{2,}", texto)
                 if (
-                    not cep_dito
-                    and not numero_dito
+                    not numero_dito
                     and palavras
+                    and len(palavras) <= 5
+                    and not _frase_meta_endereco(texto)
                     and not _confirma_endereco(texto)
                     and not _recusa_endereco(texto)
                 ):
                     bairro = " ".join(texto.strip(" ,;:-").split())
                     endereco_texto = f"{rua_guardada}, {numero}, {bairro}"
+                elif _frase_meta_endereco(texto):
+                    endereco_texto = None
                 else:
                     endereco_texto = endereco_guardado
             elif endereco_guardado and cep and numero and rua_guardada:
@@ -3421,13 +3557,23 @@ class RuntimeCanalWhatsAppV1:
                     conversa_id=conversa_id,
                     session=db,
                 )
+                # Pedido em andamento parado há 2h+ expira: a próxima
+                # mensagem (ex.: saudação) começa atendimento novo, sem
+                # retomar coleta de endereço/carrinho antigos.
+                if _estado_conversa_expirado(
+                    previous.resultado.estado,
+                    existente.atualizado_em,
+                    datetime.now(timezone.utc),
+                ):
+                    previous = None
                 # Handoff parado há 2h+ reabre: próxima mensagem começa
                 # atendimento novo com a IA em vez de silêncio eterno.
                 atualizado_em = existente.atualizado_em
                 if atualizado_em is not None and atualizado_em.tzinfo is None:
                     atualizado_em = atualizado_em.replace(tzinfo=timezone.utc)
                 if (
-                    previous.resultado.estado is EstadoAtendimento.HANDOFF_HUMANO
+                    previous is not None
+                    and previous.resultado.estado is EstadoAtendimento.HANDOFF_HUMANO
                     and atualizado_em is not None
                     and datetime.now(timezone.utc) - atualizado_em >= timedelta(hours=2)
                 ):

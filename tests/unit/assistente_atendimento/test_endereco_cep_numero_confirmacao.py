@@ -943,3 +943,117 @@ def test_correcao_cep_malformado_na_confirmacao_nao_reusa_sugestao():
     assert atual.resultado.carrinho.endereco_sugerido is None
     assert atual.resultado.carrinho.endereco_cep_solicitado is None
     assert atual.resultado.carrinho.endereco_numero_solicitado == "456"
+
+
+def test_frase_meta_nao_vira_rua_nem_pergunta_bairro():
+    """'Não sei o nome da rua, puxa pelo CEP' não é logradouro."""
+    fake = RuntimeFake(erro_consulta="endereco_maps_parcial")
+    runtime = _runtime(
+        mensagem="Já tenho o CEP e o número. Qual é a rua?",
+        carrinho=_carrinho(
+            endereco_cep_solicitado=CEP,
+            endereco_numero_solicitado=NUMERO,
+        ),
+    )
+    atual = _avancar(
+        _canal(fake),
+        runtime,
+        "vou enviar o cep pois não sei o nome da rua, puxa pelo cep",
+    )
+
+    # Reconsulta limpa só CEP+número; a frase não é guardada como rua.
+    assert fake.consultas == [(CEP, NUMERO, None)]
+    assert "bairro" not in atual.resultado.mensagem
+    assert atual.resultado.carrinho.endereco_solicitado is None
+
+
+def test_estado_poluido_cep_valido_limpa_parcial_e_reconsulta_maps():
+    """Rua guardada que é frase do cliente não contamina a reconsulta."""
+    fake = RuntimeFake()
+    runtime = _runtime(
+        mensagem="Já tenho o CEP, o número e a rua. Qual é o bairro?",
+        carrinho=_carrinho(
+            endereco_solicitado="não sei o nome da rua, puxa pelo cep",
+            endereco_cep_solicitado=CEP,
+            endereco_numero_solicitado=NUMERO,
+        ),
+    )
+    atual = _avancar(_canal(fake), runtime, "99999-000")
+
+    assert fake.consultas == [(CEP, NUMERO, None)]
+    assert atual.resultado.estado is (
+        EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
+    )
+
+
+def test_cep_novo_descarta_rua_guardada_do_endereco_anterior():
+    fake = RuntimeFake(sugestoes=[replace(_sugestao(), cep="88888000")])
+    runtime = _runtime(
+        carrinho=_carrinho(
+            endereco_solicitado="Rua Antiga Fictícia",
+            endereco_cep_solicitado=CEP,
+            endereco_numero_solicitado=NUMERO,
+        ),
+    )
+    atual = _avancar(_canal(fake), runtime, "88888-000")
+
+    assert fake.consultas == [("88888000", NUMERO, None)]
+    assert atual.resultado.carrinho.endereco_solicitado is None
+
+
+def test_rua_legitima_apos_falha_consulta_com_rua_e_numero():
+    fake = RuntimeFake(erro_consulta="endereco_maps_parcial")
+    canal = _canal(fake)
+    atual = _avancar(canal, _runtime(), "99999-000 número 123")
+    assert "Qual é a rua?" in atual.resultado.mensagem
+
+    fake.erro_consulta = None
+    atual = _avancar(canal, atual, "Rua das Palmeiras Fictícia")
+    assert fake.consultas[-1][0:2] == (CEP, NUMERO)
+    assert "Rua das Palmeiras Fictícia" in (fake.consultas[-1][2] or "")
+    assert atual.resultado.estado is (
+        EstadoAtendimento.AGUARDANDO_CONFIRMACAO_ENDERECO_ENTREGA
+    )
+
+
+def test_anti_loop_mesma_consulta_falha_escala_para_humano():
+    fake = RuntimeFake(erro_consulta="endereco_maps_parcial")
+    canal = _canal(fake)
+    atual = _avancar(canal, _runtime(), "99999-000 número 123")
+    assert "Qual é a rua?" in atual.resultado.mensagem
+
+    atual = _avancar(canal, atual, "puxa pelo cep")
+    # Segunda falha igual: mensagem muda, pede rua+bairro ou conferir CEP.
+    assert "rua e o bairro" in atual.resultado.mensagem
+    assert atual.resultado.estado is EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA
+
+    atual = _avancar(canal, atual, "puxa pelo cep")
+    assert len(fake.consultas) == 3
+    assert atual.resultado.estado is EstadoAtendimento.HANDOFF_HUMANO
+    assert fake.cotacoes == []
+
+
+def test_estado_endereco_expira_apos_duas_horas_mas_checkout_nao():
+    from datetime import timedelta
+
+    from application.assistente_channel_runtime import _estado_conversa_expirado
+
+    agora = datetime(2026, 12, 16, 20, 0, tzinfo=timezone.utc)
+    antigo = agora - timedelta(hours=6)
+    recente = agora - timedelta(minutes=30)
+    assert _estado_conversa_expirado(
+        EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA, antigo, agora
+    )
+    assert not _estado_conversa_expirado(
+        EstadoAtendimento.AGUARDANDO_ENDERECO_ENTREGA, recente, agora
+    )
+    assert not _estado_conversa_expirado(
+        EstadoAtendimento.CHECKOUT_REGISTRADO, antigo, agora
+    )
+    assert not _estado_conversa_expirado(
+        EstadoAtendimento.AGUARDANDO_PAGAMENTO_ONLINE, antigo, agora
+    )
+    # Handoff tem regra própria de reabertura preservando o carrinho.
+    assert not _estado_conversa_expirado(
+        EstadoAtendimento.HANDOFF_HUMANO, antigo, agora
+    )
