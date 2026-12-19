@@ -53,7 +53,6 @@ A correção que destravou o processamento é a PR #272 (`267c17d9`, 15/12/2026
   sem efeito. Não reprocessar sem decisão do Fábio: um reprocessamento de
   `purchase_approved` pode reativar uma compra que já foi reembolsada.
 - **Botões de compra** nos sites do Kordena e da FM: aguardam decisão do Fábio.
-- Revisão por advogado: dispensada pelo Fábio em 19/12/2026.
 
 ## Painel da Cakto (conferido em 19/12/2026, só leitura)
 

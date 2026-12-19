@@ -624,12 +624,6 @@ Depois de o Kordena V1 estar comercialmente pronto e o NFCore estar finalizado/h
 
 ## Cobrança Cakto → Kordena em produção (registro de 19/12/2026)
 
-Conferência só de leitura feita em 19/12/2026 no código (`production@b3fe256c`) e no servidor de produção (consultas `SELECT` em transação somente leitura). Detalhe em `docs/finalization/KORDENA_CAKTO_PRODUCAO_EVIDENCIA_2026-12-19.md`.
-
-- Ligado: conta provedora CAKTO ativa em `production`, teste de conexão `pass`, 2 regras de rota de cobrança, rota `POST /v1/commercial/billing/webhooks/{provider_account_id}` (`http_api/commercial_billing_webhooks.py:58`).
-- Prova real de 15/12/2026: `purchase_approved` → `subscription_active` (processado 18h19 BRT) e `refund` + `subscription_canceled` → assinatura `canceled` (18h24 BRT). Assinatura de verificação HMAC válida em todos os eventos.
-- Correção que destravou o processamento: #272 (`267c17d9`, detach da inbox antes do commit). Termos 1.2 com dados cadastrais: #274. Aceite jurídico (`FM_LEGAL_ACCEPTANCE_ENFORCEMENT`) ligado em produção.
-- Revisão por advogado: dispensada pelo Fábio em 19/12/2026 (“não precisamos de advogado”).
-- **Ainda não confirmado:** criação da conta e envio do link de acesso após a compra (`application/commercial_external_purchase.py:70`); a assinatura ativou, mas esse passo não foi verificado no servidor.
-- **Pendente:** 3 eventos da primeira tentativa (15/12, 17h13–17h36 BRT) sem efeito: 2 `verified` não processados (`purchase_approved`, `pix_gerado`) e 1 `dead_letter` (`BillingValidationError`). Não reprocessar sem decisão do Fábio: podem reativar compra já reembolsada.
-- Fora deste registro: botões de compra nos sites (aguardam decisão do Fábio). Nenhum merge/deploy feito por esta atualização.
+- Estado: ligada em produção desde 15/12/2026 e comprovada com compra e reembolso reais (#272 destravou o processamento). Linhas "Billing SaaS produção" e "Termos/Privacidade" da matriz acima atualizadas.
+- Evidência, o que falta confirmar (conta e link de acesso após a compra) e os 3 eventos antigos que não devem ser reprocessados sem decisão: `docs/finalization/KORDENA_CAKTO_PRODUCAO_EVIDENCIA_2026-12-19.md`.
+- Fora deste registro: botões de compra nos sites (aguardam decisão do Fábio).

@@ -67,7 +67,8 @@ cancelamento ao fim do ciclo.
 
 - `FM_LEGAL_ACCEPTANCE_ENFORCEMENT` desligado por padrão. Desligado, a API
   responde e grava aceites, mas ninguém é bloqueado e a tela não aparece
-  (`enforced=false`). Ligar só depois da revisão do advogado e da publicação.
+  (`enforced=false`). **Estado em 19/12/2026:** ligado em produção
+  (`FM_LEGAL_ACCEPTANCE_ENFORCEMENT=1`).
 - Falha de banco no bloqueio devolve 503 rastreável (mesmo padrão do gate
   comercial). Falha de leitura na tela não libera nada: com a exigência
   ligada, a API bloqueia de qualquer forma.
@@ -87,7 +88,12 @@ cancelamento ao fim do ciclo.
 
 ## Pendências antes de publicar
 
-- **Revisão por advogado** de todos os textos. Nada aqui é parecer jurídico.
+**Estado em 19/12/2026:** publicado. Revisão por advogado dispensada pelo
+Fábio; termos 1.2 com CNPJ e endereço da FM TECNOLOGIA IA LTDA (#274);
+webhook da Cakto ligado. Itens abaixo mantidos como histórico; o que segue
+aberto está em `docs/finalization/KORDENA_CAKTO_PRODUCAO_EVIDENCIA_2026-12-19.md`.
+
+- Nada aqui é parecer jurídico.
 - Rever a data de vigência da v1.1 (`_EFFECTIVE_V1_1`) para a data real de
   publicação.
 - Confirmar no servidor que o nginx envia `X-Forwarded-For`/`X-Real-IP` e que
