@@ -141,11 +141,14 @@ instante e um reembolso sempre vença a compra que estorna.
 
 ## Fora do escopo desta entrega
 - Configuração em produção (conta provider CAKTO, rota de cobrança, webhook no
-  painel da Cakto, segredo): depende do sim do Fábio.
+  painel da Cakto, segredo): depende do sim do Fábio. **Atualização 19/12/2026:**
+  feita em 15/12/2026 e comprovada com compra e reembolso reais; ver
+  `docs/finalization/KORDENA_CAKTO_PRODUCAO_EVIDENCIA_2026-12-19.md`.
 - Troca de plano: a Cakto exige nova compra e cancelamento da antiga; fica em
   dead letter para tratamento manual.
 - Unidade extra do plano Rede.
-- Aceite de termos no primeiro acesso (trabalho legal à parte).
+- Aceite de termos no primeiro acesso (trabalho legal à parte). **Atualização
+  19/12/2026:** entregue na #271 e ligado em produção.
 
 ## Testes
 - `tests/unit/comercial/test_cakto_kordena_billing.py` (30): ofertas, link do
