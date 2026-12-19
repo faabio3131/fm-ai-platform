@@ -41,18 +41,20 @@ o reembolso cancelou).
 A correção que destravou o processamento é a PR #272 (`267c17d9`, 15/12/2026
 17h24 BRT: detach da inbox do webhook antes do commit da sessão).
 
-## O que ainda não foi confirmado
+## Compra de ponta a ponta
 
-- **Criação da conta e envio do link de acesso após a compra.** A assinatura
-  ficou ativa, mas a etapa de compra direta (conta nova e link de acesso por
-  e-mail) não foi verificada no servidor nesta conferência.
+- **Criação da conta e envio do link de acesso após a compra: funcionando**,
+  pela palavra do Fábio em 19/12/2026 ("já fizemos esse teste, já está
+  funcionando"). A conferência só de leitura deste registro viu a assinatura
+  ativar; a conta e o link foram confirmados por ele, não pelo servidor.
 
 ## Pendências
 
 - **3 eventos da primeira tentativa** (as três primeiras linhas da tabela) ficaram
   sem efeito. Não reprocessar sem decisão do Fábio: um reprocessamento de
   `purchase_approved` pode reativar uma compra que já foi reembolsada.
-- **Botões de compra** nos sites do Kordena e da FM: aguardam decisão do Fábio.
+- **Botões de compra:** publicados em 19/12/2026 nos sites do Kordena
+  (kordena-site #7) e da FM (fm-site-novo #35), com os 8 checkouts.
 
 ## Painel da Cakto (conferido em 19/12/2026, só leitura)
 
