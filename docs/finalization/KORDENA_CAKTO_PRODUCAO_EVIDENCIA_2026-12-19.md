@@ -54,3 +54,18 @@ A correção que destravou o processamento é a PR #272 (`267c17d9`, 15/12/2026
   `purchase_approved` pode reativar uma compra que já foi reembolsada.
 - **Botões de compra** nos sites do Kordena e da FM: aguardam decisão do Fábio.
 - Revisão por advogado: dispensada pelo Fábio em 19/12/2026.
+
+## Painel da Cakto (conferido em 19/12/2026, só leitura)
+
+- 8 produtos KORDENA ativos com os preços da grade (R$ 199/299/499/899 por mês;
+  R$ 1.990/2.990/4.990/8.990 por ano).
+- Webhook "Kordena produção" ativo, apontando para
+  `/v1/commercial/billing/webhooks/` da API de produção, com os 8 produtos e os
+  eventos de compra aprovada, reembolso, chargeback e assinatura (cancelada,
+  renovada, renovação recusada, pausada, reativada, atrasada, recuperada) e
+  chave secreta preenchida.
+- Log de entregas da Cakto coincide com o banco: as 3 primeiras entregas de 15/12
+  voltaram erro 500 (antes da #272); as 3 seguintes voltaram 202.
+- Minhas Vendas: 1 venda (a de teste), reembolsada.
+- O aviso "Valide seu cadastro para sacar o dinheiro das suas vendas" trata do
+  saque; a compra de teste foi aprovada com ele presente.
