@@ -525,9 +525,9 @@ Somente declarar `KORDENA_V1_COMMERCIAL_READY = TRUE` quando todos os gates apli
 | Railway Kordena | SUCCESS | reconciliar release role/SHA |
 | PostgreSQL | SUCCESS | backup/restore/release evidence |
 | Command funcional | DONE | conectar runtime live |
-| Billing SaaS produção | PENDING_EVIDENCE | obrigatório |
+| Billing SaaS produção | LIGADO_EM_PRODUÇÃO (Cakto, 15/12/2026) | compra e reembolso reais processados; criação de conta/link de acesso e 3 eventos antigos pendentes (ver seção de 19/12/2026) |
 | E-mail transacional produção | PENDING_EVIDENCE | obrigatório |
-| Termos/Privacidade | PENDING_EVIDENCE | obrigatório |
+| Termos/Privacidade | PUBLICADO + ACEITE LIGADO (16/12/2026) | termos 1.2 com dados da FM TECNOLOGIA IA LTDA (#274); revisão por advogado dispensada pelo Fábio em 19/12/2026 |
 | Suporte | PENDING_EVIDENCE | obrigatório |
 | DNS/TLS/app binding | PENDING_EVIDENCE | obrigatório |
 | Cliente externo existente | PENDING_EVIDENCE | auditar runtime |
@@ -621,3 +621,9 @@ Depois de o Kordena V1 estar comercialmente pronto e o NFCore estar finalizado/h
 - Prova controlada mostrou estado antigo retomado horas depois e frase do cliente ("não sei o nome da rua, puxa pelo CEP") aceita como rua, gerando loop pedindo bairro e CEP válido sem reconsulta limpa.
 - Correção: pedido em andamento parado há 2h+ expira e a próxima mensagem começa atendimento novo (checkout/pagamento online/handoff preservados nas regras próprias); frase meta sobre endereço nunca vira logradouro nem bairro; CEP válido limpa rua/bairro parciais guardados e reconsulta o Maps só com CEP+número; mesma consulta falhando 2x muda a pergunta e na 3ª escala para humano com contexto, sem loop.
 - Critério Maps inalterado (único/exato/completo/sem partial/`ROOFTOP`); sem cotação antes de confirmação explícita. Gate/CI na descrição da PR; prova real controlada segue pendente pós-deploy.
+
+## Cobrança Cakto → Kordena em produção (registro de 19/12/2026)
+
+- Estado: ligada em produção desde 15/12/2026 e comprovada com compra e reembolso reais (#272 destravou o processamento). Linhas "Billing SaaS produção" e "Termos/Privacidade" da matriz acima atualizadas.
+- Evidência, o que falta confirmar (conta e link de acesso após a compra) e os 3 eventos antigos que não devem ser reprocessados sem decisão: `docs/finalization/KORDENA_CAKTO_PRODUCAO_EVIDENCIA_2026-12-19.md`.
+- Fora deste registro: botões de compra nos sites (aguardam decisão do Fábio).
